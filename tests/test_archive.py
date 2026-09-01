@@ -393,3 +393,107 @@ async def test_resolve_archive_blocks_path_escape(tmp_path, monkeypatch):
     for bad in ("../gizli.zip", "..\\gizli.zip", str(secret), "yok.zip"):
         with pytest.raises(FileNotFoundError):
             archive.resolve_archive(bad)
+
+
+# --------------------------------------------------------------------------- #
+# Varsayılan davranış: arşivle, SİLME
+# --------------------------------------------------------------------------- #
+# Karar değişti: geçmiş fişler her ay veritabanından silinmiyor. Yıllık fiyat
+# değişimi, tedarikçi karşılaştırması, ürün enflasyonu ve reçete maliyet
+# geçmişi bu veriye bağlı; silmek bu analizleri geri dönüşsüz olarak imkânsız
+# kılıyor. `archive_and_purge` acil/manuel araç olarak kalıyor.
+
+
+@pytest.mark.asyncio
+async def test_archive_only_hicbir_kaydi_silmez(session, tmp_path, admin_factory):
+    """Asıl değişmez: arşiv üretilir, kayıtlar yerinde kalır."""
+    admin = await admin_factory()
+    await _expense(session, day=date(2026, 7, 15), total="100.00",
+                   file_path=_file(tmp_path, "a.jpg"), lines=2)
+    await _expense(session, day=date(2026, 7, 20), total="250.00",
+                   file_path=_file(tmp_path, "b.jpg"))
+    await _income(session, day=date(2026, 7, 18), gross="900.00")
+    await session.commit()
+
+    result = await archive.archive_only(session, date(2026, 9, 1), admin)
+
+    assert result.purged is False
+    assert result.receipts == 3
+    assert result.files_deleted == 0
+
+    # Kayıtların HİÇBİRİ gitmedi.
+    assert await session.scalar(select(func.count(Receipt.id))) == 3
+    assert await session.scalar(select(func.count(ExpenseRecord.id))) == 2
+    assert await session.scalar(select(func.count(DailyIncome.id))) == 1
+    assert await session.scalar(select(func.count(LineItem.id))) == 2
+
+
+@pytest.mark.asyncio
+async def test_archive_only_dosyalari_diskte_birakir(session, tmp_path, admin_factory):
+    """Belge dosyası arşive kopyalanır, aslı silinmez."""
+    admin = await admin_factory()
+    path = _file(tmp_path, "fis.jpg")
+    await _expense(session, day=date(2026, 7, 15), total="100.00", file_path=path)
+    await session.commit()
+
+    result = await archive.archive_only(session, date(2026, 9, 1), admin)
+
+    assert result.files_archived == 1
+    assert Path(path).exists(), "orijinal dosya silinmemeliydi"
+    # Arşivin içinde de duruyor.
+    with zipfile.ZipFile(archive.resolve_archive(result.archive_name)) as zf:
+        assert any(name.endswith(".jpg") for name in zf.namelist())
+
+
+@pytest.mark.asyncio
+async def test_archive_only_ozeti_silindi_demez(session, tmp_path, admin_factory):
+    """Özet metni yanlış güven vermemeli: kayıt duruyorsa "duruyor" yazar."""
+    admin = await admin_factory()
+    await _expense(session, day=date(2026, 7, 15), total="100.00")
+    await session.commit()
+
+    result = await archive.archive_only(session, date(2026, 9, 1), admin)
+    text = result.summary()
+    assert "veritabanında duruyor" in text
+    assert "silindi" not in text
+
+
+@pytest.mark.asyncio
+async def test_archive_and_purge_ozeti_silindi_der(session, tmp_path, admin_factory):
+    admin = await admin_factory()
+    await _expense(session, day=date(2026, 7, 15), total="100.00")
+    await session.commit()
+
+    result = await archive.archive_and_purge(session, date(2026, 9, 1), admin)
+    assert result.purged is True
+    assert "silindi" in result.summary()
+
+
+@pytest.mark.asyncio
+async def test_archive_only_denetim_kaydi_birakir(session, tmp_path, admin_factory):
+    """"Bu ayın paketini kim üretti" sorusu silme kadar izlenebilir olmalı."""
+    admin = await admin_factory()
+    await _expense(session, day=date(2026, 7, 15), total="100.00")
+    await session.commit()
+
+    result = await archive.archive_only(session, date(2026, 9, 1), admin)
+
+    row = await session.scalar(
+        select(AuditLog).where(AuditLog.action == "archive_only")
+    )
+    assert row is not None
+    assert row.actor_id == admin.id
+    assert row.new_value["archive"] == result.archive_name
+    assert row.new_value["before"] == "2026-09-01"
+
+
+@pytest.mark.asyncio
+async def test_archive_only_bos_kapsamda_reddeder(session, admin_factory):
+    """Boş arşiv yazmak yerine hata: kullanıcı yanlış tarih yazmış olabilir."""
+    admin = await admin_factory()
+    await _expense(session, day=date(2026, 10, 5), total="50.00")
+    await session.commit()
+
+    with pytest.raises(ValueError):
+        await archive.archive_only(session, date(2026, 9, 1), admin)
+    assert archive.list_archives() == []

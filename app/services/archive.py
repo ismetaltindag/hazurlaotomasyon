@@ -414,11 +414,23 @@ class ArchiveResult:
     approved_total: Decimal
     approved_income_total: Decimal
     sheets_error: str | None = None
+    # Kayıtlar veritabanından silindi mi. Varsayılan **hayır**: bir arşiv
+    # sonucuna bakan kodun "demek ki silinmiştir" diye varsaymaması gerekiyor.
+    purged: bool = False
 
     def summary(self) -> str:
+        if self.purged:
+            head = (
+                f"{self.receipts} kayıt arşivlendi ve **silindi** "
+                f"({self.expense_count} gider, {self.income_count} gün sonu)"
+            )
+        else:
+            head = (
+                f"{self.receipts} kayıt arşivlendi, veritabanında duruyor "
+                f"({self.expense_count} gider, {self.income_count} gün sonu)"
+            )
         parts = [
-            f"{self.receipts} kayıt arşivlendi ve silindi "
-            f"({self.expense_count} gider, {self.income_count} gün sonu)",
+            head,
             f"{self.files_archived} belge dosyası arşive girdi",
             f"Arşiv: {self.archive_name} ({self.archive_bytes / 1024 / 1024:.1f} MB)",
         ]
@@ -429,16 +441,10 @@ class ArchiveResult:
         return " · ".join(parts)
 
 
-async def archive_and_purge(
+async def _build(
     session: AsyncSession, before: date, actor: Personnel
-) -> ArchiveResult:
-    """`before` tarihinden önceki kayıtları arşivleyip siler.
-
-    **Sıra pazarlığa açık değil:** arşiv üretilir → diske yazılır → doğrulanır
-    → ancak sonra silinir. Bu adımların herhangi biri patlarsa istisna yukarı
-    çıkar ve hiçbir kayıt silinmemiş olur. Ters sıra tek bir disk hatasında
-    kayıtları geri dönüşsüz kaybettirirdi.
-    """
+) -> tuple[Scope, bytes, dict[int, str], Path]:
+    """Arşivi üretir, diske yazar, doğrular. Hiçbir şey silmez."""
     target = await scope(session, before)
     if target.count == 0:
         raise ValueError(f"{before:%d.%m.%Y} tarihinden önce kayıt yok.")
@@ -448,6 +454,78 @@ async def archive_and_purge(
     logger.info(
         "Arşiv yazıldı: %s (%s bayt, %s belge)", path, len(content), len(members)
     )
+    return target, content, members, path
+
+
+async def archive_only(
+    session: AsyncSession, before: date, actor: Personnel
+) -> ArchiveResult:
+    """`before` tarihinden önceki kayıtları arşivler — **silmez**.
+
+    Normal aylık işlem bu. Muhasebeciye gidecek paketi üretmek için kaydı
+    veritabanından atmak gerekmiyor; tersine, geçmiş veri yıllık fiyat
+    değişimi, tedarikçi karşılaştırması ve reçete maliyet geçmişi için
+    gerekli. Silme ayrı ve bilinçli bir işlem (`archive_and_purge`).
+    """
+    target, content, members, path = await _build(session, before, actor)
+
+    # Arşiv alma da denetlenebilir olmalı: "bu ayın paketini kim, ne zaman
+    # üretti" sorusunun cevabı silme kadar önemli.
+    # Yerel import — bu dosyadaki `purge_svc` ile aynı sebep: modül düzeyinde
+    # halka oluşuyor (expense → report → ... ).
+    from app.services import expense as expense_svc
+
+    await expense_svc.audit(
+        session,
+        actor_id=actor.id,
+        action="archive_only",
+        receipt_id=None,
+        old=None,
+        new={
+            "before": before.isoformat(),
+            "archive": path.name,
+            "receipts": target.count,
+            "files": len(members),
+        },
+        source="panel",
+    )
+    await session.commit()
+
+    return ArchiveResult(
+        archive_name=path.name,
+        archive_bytes=len(content),
+        receipts=target.count,
+        expense_count=target.expense_count,
+        income_count=target.income_count,
+        files_archived=len(members),
+        files_deleted=0,
+        files_failed=0,
+        approved_total=target.approved_total,
+        approved_income_total=target.approved_income_total,
+        purged=False,
+    )
+
+
+async def archive_and_purge(
+    session: AsyncSession, before: date, actor: Personnel
+) -> ArchiveResult:
+    """`before` tarihinden önceki kayıtları arşivleyip **siler**.
+
+    Acil/manuel araç. Normal aylık operasyon `archive_only` kullanıyor —
+    geçmiş veriyi silmek yıllık analizleri (fiyat enflasyonu, tedarikçi
+    karşılaştırması, reçete maliyet geçmişi) geri dönüşsüz olarak imkânsız
+    kılıyor.
+
+    **Sıra pazarlığa açık değil:** arşiv üretilir → diske yazılır → doğrulanır
+    → ancak sonra silinir. Bu adımların herhangi biri patlarsa istisna yukarı
+    çıkar ve hiçbir kayıt silinmemiş olur. Ters sıra tek bir disk hatasında
+    kayıtları geri dönüşsüz kaybettirirdi.
+
+    Yine de arşiv ZIP'i **geri yüklenebilir bir yedek değildir**: içinde
+    belgeler ve bir Excel var, veritabanı satırları yok. Gerçek geri dönüş
+    yolu günlük pg_dump (bkz. deploy/backup.sh).
+    """
+    target, content, members, path = await _build(session, before, actor)
 
     from app.services import purge as purge_svc
 
@@ -470,6 +548,7 @@ async def archive_and_purge(
         approved_total=target.approved_total,
         approved_income_total=target.approved_income_total,
         sheets_error=result.sheets_error,
+        purged=True,
     )
 
 

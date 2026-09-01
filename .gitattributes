@@ -1,0 +1,21 @@
+# Satır sonları. Windows'ta geliştirip Linux'ta çalıştırıyoruz; bu dosya
+# olmadan bir CRLF sızıntısı üretimde şu hataya dönüşüyor:
+#
+#   deploy/restore-test.sh: line 19: set: pipefail: invalid option name
+#
+# çünkü "#!/usr/bin/env bash\r" ve "set -euo pipefail\r" geçerli değil.
+# Bir kez yaşandı; Python'un write_text'i Windows'ta "\n" -> "\r\n" çeviriyor.
+* text=auto eol=lf
+
+# Kabuk script'leri LF olmak ZORUNDA — sunucuda çalışıyorlar.
+*.sh text eol=lf
+
+# İkili dosyalar dokunulmadan kalır.
+*.ttf binary
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.zip binary
+*.xlsx binary
+*.pdf binary
+*.dump binary

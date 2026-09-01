@@ -47,6 +47,10 @@ TEMPLATES = Path(__file__).parent / "templates"
 # eşlenir — kullanıcıdan gelen metni sayfaya basmıyoruz.
 ONLY_ADMIN = "Bu işlem yalnızca işletme sahibi (admin) içindir."
 
+# Kayıtları veritabanından silmek için elle yazılması gereken onay metni.
+# Türkçe ve tam cümle: "SIL" gibi kısa bir kelime yanlışlıkla da yazılabilir.
+CLEANUP_CONFIRM = "SILMEYI ONAYLIYORUM"
+
 LOGIN_ERRORS: dict[str, str] = {
     "imza": "Telegram girişi doğrulanamadı. Lütfen tekrar deneyin.",
     "sure": "Giriş bağlantısının süresi doldu. Lütfen tekrar deneyin.",
@@ -825,11 +829,17 @@ async def cleanup_run(
     session: AsyncSession = Depends(get_session),
     user: auth.PanelUser = Depends(auth.require_api_user),
 ) -> JSONResponse:
-    """Arşivle ve temizle — tek çağrı, ikinci onay sormaz.
+    """Arşiv üretir. **Varsayılan davranış silmez.**
 
-    Güvence ikinci bir soruda değil **sırada**: arşiv üretilip diske yazılıp
-    doğrulanmadan silme adımına hiç geçilmiyor (bkz. `archive.archive_and_purge`).
-    Bir hata çıkarsa hiçbir kayıt silinmemiş olur.
+    Geçmiş veri yıllık fiyat değişimi, tedarikçi karşılaştırması ve reçete
+    maliyet geçmişi için gerekli; her ay silmek bu analizleri geri dönüşsüz
+    olarak imkânsız kılıyor. Bu yüzden silme ayrı bir istek:
+    `{"purge": true, "confirm": "SILMEYI ONAYLIYORUM"}`.
+
+    Onay metni bir formalite değil: gövdeye `purge: true` yazması yeten bir
+    uç nokta, yanlış tıklanan bir düğmeyle bir yılı götürebilirdi. Silme
+    yolunda güvence yine **sıradadır**: arşiv üretilip diske yazılıp
+    doğrulanmadan silme adımına hiç geçilmiyor.
     """
     if user.role is not Role.admin:
         raise HTTPException(status_code=403, detail=ONLY_ADMIN)
@@ -840,8 +850,24 @@ async def cleanup_run(
     if cutoff is None:
         raise HTTPException(status_code=400, detail="Kesme tarihi geçersiz.")
 
+    purge = bool(body.get("purge"))
+    if purge and str(body.get("confirm", "")).strip() != CLEANUP_CONFIRM:
+        return JSONResponse(
+            {
+                "error": (
+                    "Silme onaylanmadı. Kayıtları veritabanından silmek için "
+                    f"onay alanına tam olarak '{CLEANUP_CONFIRM}' yazılmalı. "
+                    "Hiçbir şey yapılmadı."
+                )
+            },
+            status_code=400,
+        )
+
     try:
-        result = await archive.archive_and_purge(session, cutoff, person)
+        if purge:
+            result = await archive.archive_and_purge(session, cutoff, person)
+        else:
+            result = await archive.archive_only(session, cutoff, person)
     except ValueError as exc:
         return JSONResponse({"error": str(exc)}, status_code=409)
     except OSError:
@@ -851,13 +877,20 @@ async def cleanup_run(
             status_code=500,
         )
 
-    logger.warning(
-        "Arşivle ve temizle: %s kayıt silindi (%s), arşiv %s",
-        result.receipts, person.name, result.archive_name,
-    )
+    if result.purged:
+        logger.warning(
+            "Arşivle ve SİL: %s kayıt silindi (%s), arşiv %s",
+            result.receipts, person.name, result.archive_name,
+        )
+    else:
+        logger.info(
+            "Arşiv alındı: %s kayıt (%s), arşiv %s — hiçbir kayıt silinmedi",
+            result.receipts, person.name, result.archive_name,
+        )
     return JSONResponse(
         {
             "ok": True,
+            "purged": result.purged,
             "archive_name": result.archive_name,
             "download": f"/panel/arsiv/{result.archive_name}",
             "summary": result.summary(),

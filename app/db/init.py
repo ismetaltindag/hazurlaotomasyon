@@ -16,7 +16,8 @@ from pathlib import Path
 
 from alembic import command
 from alembic.config import Config
-from sqlalchemy import select
+from alembic.script import ScriptDirectory
+from sqlalchemy import select, text
 
 from app.config import settings
 from app.core.enums import DEFAULT_CATEGORIES, Role
@@ -49,6 +50,58 @@ async def upgrade_schema() -> None:
     """
     await asyncio.to_thread(command.upgrade, _alembic_config(), "head")
     logger.info("Veritabanı şeması güncel (alembic head).")
+
+
+async def schema_state() -> tuple[set[str], set[str]]:
+    """(veritabanındaki revizyonlar, kodun beklediği head'ler).
+
+    `/ready` bunu kullanıyor. "Süreç ayakta" ile "iş yapabilir" aynı şey değil:
+    migration yarıda kalmış bir konteyner HTTP'ye 200 döner ama fiş kaydetmeye
+    çalıştığı anda eksik kolonla patlar. O farkı dışarıdan görülebilir yapmak
+    için şemanın hangi revizyonda olduğunu söylemek gerekiyor.
+    """
+    heads = await asyncio.to_thread(
+        lambda: set(ScriptDirectory.from_config(_alembic_config()).get_heads())
+    )
+    async with SessionLocal() as s:
+        rows = await s.execute(text("SELECT version_num FROM alembic_version"))
+        current = {row[0] for row in rows}
+    return current, heads
+
+
+async def readiness() -> tuple[bool, dict]:
+    """(hazır mı, ayrıntı) — `/ready` bunu HTTP durumuna çeviriyor.
+
+    Karar burada, uç noktada değil: HTTP katmanına gömülmüş bir mantık test
+    edilebilmek için tüm uygulamanın (bot dahil) ayağa kalkmasını gerektirirdi.
+    """
+    try:
+        current, heads = await schema_state()
+    except Exception as exc:
+        # Değer değil **tür** yazılıyor: bağlantı hatalarının metni bağlantı
+        # dizesini, dolayısıyla veritabanı şifresini içerebiliyor.
+        logger.exception("Hazırlık kontrolü: veritabanına ulaşılamadı")
+        return False, {
+            "status": "not_ready",
+            "database": f"hata: {exc.__class__.__name__}",
+            "schema": "bilinmiyor",
+        }
+
+    if current != heads:
+        return False, {
+            "status": "not_ready",
+            "database": "ok",
+            "schema": "uyumsuz",
+            "schema_current": sorted(current),
+            "schema_expected": sorted(heads),
+        }
+
+    return True, {
+        "status": "ready",
+        "database": "ok",
+        "schema": "ok",
+        "schema_revision": sorted(heads),
+    }
 
 
 async def seed() -> None:

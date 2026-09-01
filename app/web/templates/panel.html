@@ -312,29 +312,50 @@
       <p class="card-note" data-slot="status"></p>
     </section>
 
-    <!-- Arşivle ve temizle. Yalnızca admin görür; JS kart görünürlüğünü
-         sunucudan gelen 403'e göre ayarlıyor.
+    <!-- Arşiv. Yalnızca admin görür; JS kart görünürlüğünü sunucudan gelen
+         403'e göre ayarlıyor.
 
-         İkinci bir "emin misiniz?" sorusu YOK — kullanıcı temizle dediğinde
-         temizlenir. Güvence soruda değil SIRADA: arşiv üretilip diske
-         yazılıp doğrulanmadan hiçbir kayıt silinmiyor. Bu yüzden düğmenin
-         yanında listenin tamamı duruyor; ne gittiğini basmadan önce
-         görüyorsunuz. -->
-    <section class="card danger" data-card="cleanup" hidden>
+         VARSAYILAN İŞLEM SİLMEZ. Geçmiş veri yıllık fiyat değişimi,
+         tedarikçi karşılaştırması ve reçete maliyet geçmişi için gerekli;
+         her ay silmek bu analizleri geri dönüşsüz olarak imkânsız kılar.
+         Silme ayrı bir bölümde ve onay metni yazmayı gerektiriyor — yanlış
+         tıklanan tek bir düğmenin bir yılı götürmesini engelliyor. -->
+    <section class="card" data-card="cleanup" hidden>
       <div class="card-head">
-        <h2 class="card-title">Arşivle ve temizle</h2>
+        <h2 class="card-title">Arşiv</h2>
         <p class="card-note" data-slot="note"></p>
       </div>
       <div class="card-body">
         <div class="cleanup-controls">
           <label class="cleanup-label" for="cleanup-before">Bu tarihten öncesi</label>
           <input type="date" id="cleanup-before" class="cleanup-date">
-          <button type="button" id="cleanup-run" class="danger-btn">
-            Arşivle ve temizle
+          <button type="button" id="cleanup-run" class="primary-btn">
+            Arşivle ve indir
           </button>
         </div>
         <p class="cleanup-summary" data-slot="summary"></p>
         <div class="table-scroll" data-slot="table"></div>
+
+        <!-- Silme: ayrı, acil/manuel araç. -->
+        <details class="cleanup-danger">
+          <summary>Kayıtları veritabanından sil (geri alınamaz)</summary>
+          <p class="card-note">
+            Bunu yalnızca veritabanını gerçekten küçültmek gerektiğinde
+            kullanın. Arşiv ZIP'i belgeleri ve bir Excel'i saklar ama
+            <strong>veritabanı satırlarını geri getirmez</strong>; silinen
+            kaydın geri dönüş yolu yalnızca gecelik yedektir.
+          </p>
+          <div class="cleanup-controls">
+            <label class="cleanup-label" for="cleanup-confirm">
+              Onay için yazın: SILMEYI ONAYLIYORUM
+            </label>
+            <input type="text" id="cleanup-confirm" class="cleanup-date"
+                   autocomplete="off" spellcheck="false">
+            <button type="button" id="cleanup-purge" class="danger-btn">
+              Arşivle ve sil
+            </button>
+          </div>
+        </details>
       </div>
       <p class="card-note" data-slot="archives"></p>
     </section>

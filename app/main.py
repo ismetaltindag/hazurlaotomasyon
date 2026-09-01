@@ -12,13 +12,14 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import FastAPI, Header, HTTPException, Request
-from fastapi.responses import RedirectResponse
+from fastapi.responses import JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from telegram import Update
 
 from app.bot.setup import build_application
 from app.config import settings
-from app.db.init import seed, upgrade_schema
+from app.core import preflight
+from app.db.init import readiness, seed, upgrade_schema
 from app.services import reminder
 from app.web.routes import router as panel_router
 
@@ -33,6 +34,11 @@ application = build_application()
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    # Yapılandırma denetimi **her şeyden önce**: eksik ya da şablon değerinde
+    # kalmış bir sırla açılmak, sorunu sessizce üretime taşımak olur. Prod'da
+    # burada durulur (bkz. app/core/preflight.py).
+    preflight.enforce(settings)
+
     # Şema Alembic ile en son revizyona çekilir, sonra seed.
     await upgrade_schema()
     await seed()
@@ -55,15 +61,8 @@ async def lifespan(app: FastAPI):
     # Gün sonu hatırlatması — yeni bağımlılık yok, tek bir asyncio görevi.
     reminder_task = asyncio.create_task(reminder.run(application.bot))
 
-    if settings.panel_enabled and settings.panel_dev_password:
-        logger.warning(
-            "PANEL_DEV_PASSWORD dolu — panele şifreyle giriş açık. "
-            "Yayına almadan önce boşaltın."
-        )
-    if settings.panel_enabled and not settings.telegram_bot_username:
-        logger.warning(
-            "TELEGRAM_BOT_USERNAME boş — Telegram ile panel girişi çalışmaz."
-        )
+    # PANEL_DEV_PASSWORD / TELEGRAM_BOT_USERNAME uyarıları artık preflight'ta:
+    # lokalde uyarı, prod'da açılışı durduran hata.
 
     yield
 
@@ -106,7 +105,29 @@ async def root():
 
 @app.get("/health")
 async def health() -> dict:
-    return {"status": "ok"}
+    """Liveness — süreç ayakta mı.
+
+    Bilerek **hiçbir bağımlılığa bakmıyor**. Buraya Postgres kontrolü koymak,
+    veritabanının bir saniyelik hıçkırığında konteynerin öldürülüp yeniden
+    başlatılmasına yol açar; yeniden başlayan konteyner de aynı veritabanına
+    bağlanamayacağı için döngüye girer. Bağımlılık sorusunun yeri /ready.
+    """
+    return {"status": "ok", "business": settings.business_name}
+
+
+@app.get("/ready")
+async def ready() -> JSONResponse:
+    """Readiness — iş yapabilir mi.
+
+    İki soruya bakar: Postgres cevap veriyor mu, ve şema kodun beklediği
+    revizyonda mı. İkincisi önemli: migration yarıda kalmış bir konteyner
+    HTTP'ye 200 döner ama ilk fiş kaydında eksik kolonla patlar. Hazır
+    değilse **503** döner — yük dengeleyici ve izleme bunu anlar.
+
+    Karar `db.init.readiness()` içinde; burada yalnızca HTTP'ye çevriliyor.
+    """
+    ok, detail = await readiness()
+    return JSONResponse(detail, status_code=200 if ok else 503)
 
 
 @app.post("/telegram/webhook")

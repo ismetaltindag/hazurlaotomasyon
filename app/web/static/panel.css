@@ -1013,3 +1013,21 @@ body.drawer-open { overflow: hidden; }
 /* Pasif personel satırı: soluk ama okunur — gizlemiyoruz, geçmişi taşıyor. */
 .curation-row.is-muted { opacity: 0.55; }
 .kv-value.staff-help { color: var(--text-muted); font-size: 12px; font-weight: 400; text-align: right; max-width: 60%; }
+
+/* Silme bölümü: kapalı başlar (details), açıldığında görsel olarak da
+   ayrışır. Amaç kartın geri kalanıyla aynı görünmemesi — arşivlemek rutin,
+   silmek değil. */
+.cleanup-danger {
+  margin-top: 18px;
+  padding: 12px 14px;
+  border: 1px solid #d03b3b;
+  border-radius: 8px;
+  background: rgba(208, 59, 59, 0.06);
+}
+.cleanup-danger > summary {
+  cursor: pointer;
+  font-weight: 600;
+  color: #d03b3b;
+}
+.cleanup-danger > summary:focus-visible { outline: 2px solid #d03b3b; }
+.cleanup-danger .card-note { margin: 10px 0; }

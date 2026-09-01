@@ -45,3 +45,12 @@ _menu_tmp.xlsx
 .vscode/
 .DS_Store
 Thumbs.db
+
+# Finansal anlık görüntüler — yerel doğrulama çıktısı, gerçek tutarlar içerir
+snapshots/
+
+# Sunucuda üretilen yedekler; asla repoya ya da deploy paketine girmez
+backups/
+
+# offsite.sh kullanıcıya özel hedef/kimlik içerir; şablonu (.example) izlenir
+deploy/offsite.sh

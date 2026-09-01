@@ -11,6 +11,11 @@
 const SVG_NS = 'http://www.w3.org/2000/svg';
 const THEME_KEY = 'haz-panel-theme';
 
+/* Silme onay metni. Sunucudaki `routes.CLEANUP_CONFIRM` ile birebir aynı
+   olmalı; buradaki kontrol yalnızca kullanıcıya anında geri bildirim için,
+   asıl doğrulama sunucuda. */
+const CLEANUP_CONFIRM = 'SILMEYI ONAYLIYORUM';
+
 const state = {
   period: 'this_month',
   tab: 'dashboard',
@@ -2504,17 +2509,20 @@ function renderCleanup(data) {
 
   const note = document.querySelector('[data-card="cleanup"] [data-slot="note"]');
   note.textContent =
-    'Belgeler ZIP olarak arşivlenir, kayıtlar veritabanından silinir. ' +
-    'Arşiv diske yazılmadan hiçbir şey silinmez.';
+    'Belgeler ZIP olarak arşivlenir; kayıtlar veritabanında kalır. ' +
+    'Silmek ayrı bir işlem — aşağıdaki bölümden, onay yazarak.';
 
   const summary = document.querySelector('[data-card="cleanup"] [data-slot="summary"]');
   summary.className = 'cleanup-summary';
   const button = document.getElementById('cleanup-run');
+  const purgeButton = document.getElementById('cleanup-purge');
   if (!data.count) {
     summary.textContent = 'Bu tarihten önce kayıt yok.';
     button.disabled = true;
+    if (purgeButton) purgeButton.disabled = true;
   } else {
     button.disabled = false;
+    if (purgeButton) purgeButton.disabled = false;
     summary.textContent =
       data.count + ' kayıt (' + data.expense_count + ' gider, ' +
       data.income_count + ' gün sonu) · ' + data.files + ' belge dosyası' +
@@ -2523,8 +2531,8 @@ function renderCleanup(data) {
       (data.income_count ? ' · onaylı ciro ' + data.approved_income_total.text : '');
   }
 
-  /* Silinecek kayıtların TAMAMI listelenir. İkinci bir "emin misiniz?"
-     sorusu yerine bu liste var: soru bilgi vermez, liste verir. */
+  /* Arşive girecek kayıtların TAMAMI listelenir: ne olduğunu basmadan önce
+     görmek, "emin misiniz?" sorusundan fazla bilgi verir. */
   const table = document.querySelector('[data-card="cleanup"] [data-slot="table"]');
   clear(table);
   if (data.items.length) {
@@ -2557,31 +2565,49 @@ function renderCleanup(data) {
   }
 }
 
-async function runCleanup() {
-  const button = document.getElementById('cleanup-run');
+/* purge=false (varsayılan): yalnızca arşiv üretilir, hiçbir kayıt silinmez.
+   purge=true: onay metni sunucuya gönderilir; sunucu da ayrıca doğruluyor —
+   tarayıcıdaki kontrol kolaylık, karar sunucuda. */
+async function runCleanup(purge) {
+  const button = document.getElementById(purge ? 'cleanup-purge' : 'cleanup-run');
   const summary = document.querySelector('[data-card="cleanup"] [data-slot="summary"]');
   const before = document.getElementById('cleanup-before').value;
+  const confirmInput = document.getElementById('cleanup-confirm');
+  const confirmText = confirmInput ? confirmInput.value.trim() : '';
+
+  if (purge && confirmText !== CLEANUP_CONFIRM) {
+    summary.className = 'cleanup-summary is-error';
+    summary.textContent =
+      'Silme onaylanmadı. Onay alanına tam olarak "' + CLEANUP_CONFIRM +
+      '" yazın. Hiçbir şey yapılmadı.';
+    return;
+  }
 
   button.disabled = true;
   summary.className = 'cleanup-summary';
-  summary.textContent = 'Arşiv hazırlanıyor…';
+  summary.textContent = purge ? 'Arşivleniyor ve silinecek…' : 'Arşiv hazırlanıyor…';
 
   try {
     const response = await fetch('/panel/api/temizlik', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-      body: JSON.stringify({ before: before }),
+      body: JSON.stringify(
+        purge
+          ? { before: before, purge: true, confirm: confirmText }
+          : { before: before }
+      ),
     });
     const payload = await response.json();
     if (!response.ok) {
       summary.className = 'cleanup-summary is-error';
-      summary.textContent = payload.error || payload.detail || 'Temizlik başarısız.';
+      summary.textContent = payload.error || payload.detail || 'Arşiv başarısız.';
       button.disabled = false;
       return;
     }
 
     summary.className = 'cleanup-summary is-done';
     summary.textContent = payload.summary;
+    if (confirmInput) confirmInput.value = '';
     /* Arşiv sunucuda duruyor; indirme kolaylık. Tarayıcı indirmeyi kaçırsa
        bile veri kaybı yok — dosya diskte. */
     window.location.href = payload.download;
@@ -2589,7 +2615,7 @@ async function runCleanup() {
     await loadCleanup(before);
   } catch (error) {
     summary.className = 'cleanup-summary is-error';
-    summary.textContent = 'Temizlik başarısız: ' + error.message;
+    summary.textContent = 'Arşiv başarısız: ' + error.message;
     button.disabled = false;
   }
 }
@@ -2773,14 +2799,18 @@ function initTheme() {
   });
 }
 
-/* Arşivle-ve-temizle kartı: tarih değişince önizleme tazelenir, düğme
-   tek tıkla arşivleyip siler (ikinci onay yok — liste zaten ekranda). */
+/* Arşiv kartı: tarih değişince önizleme tazelenir.
+   - "Arşivle ve indir" → hiçbir şey silmez, tek tık.
+   - "Arşivle ve sil"   → onay metni yazılmasını ister (ayrı düğme). */
 function initCleanup() {
   const input = document.getElementById('cleanup-before');
   const button = document.getElementById('cleanup-run');
   if (!input || !button) return;
   input.addEventListener('change', () => loadCleanup(input.value));
-  button.addEventListener('click', runCleanup);
+  button.addEventListener('click', () => runCleanup(false));
+
+  const purgeButton = document.getElementById('cleanup-purge');
+  if (purgeButton) purgeButton.addEventListener('click', () => runCleanup(true));
 }
 
 function initResize() {

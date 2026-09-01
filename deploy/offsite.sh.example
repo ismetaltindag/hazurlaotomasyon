@@ -1,0 +1,65 @@
+#!/usr/bin/env bash
+#
+# VPS DIŞI İKİNCİ KOPYA — ŞABLON. Kullanmak için:
+#
+#   cp /opt/haz/deploy/offsite.sh.example /opt/haz/deploy/offsite.sh
+#   chmod +x /opt/haz/deploy/offsite.sh
+#   # içindeki HEDEF satırını doldurun
+#
+# `backup.sh` bu dosyayı **varsa ve çalıştırılabilirse** çağırır ve o günün
+# yedek dizinini tek argüman olarak verir. Yoksa yedek yine alınır, sadece
+# "VPS dışı kopya alınmıyor" uyarısı loglanır.
+#
+# Neden şablon: hedef ve kimlik bilgisi size ait. Buraya bir sağlayıcı adı ya
+# da uydurma bir anahtar yazmak, çalışmayan bir yedeği "çalışıyor" gibi
+# göstermek olurdu.
+#
+# --------------------------------------------------------------------------- #
+# NE İÇERİ GİRİYOR, NE GİRMİYOR
+# --------------------------------------------------------------------------- #
+# `config/` dizini DIŞARIDA bırakılıyor. İçinde bot token'ı, Anthropic
+# anahtarı ve Postgres şifresi var; bunları üçüncü taraf bir depoya şifresiz
+# göndermek, VPS'i korumak için yaptığımız her şeyi anlamsız kılar.
+#
+# Bunlara ihtiyaç da yok: VPS sıfırdan kurulurken
+#   - bot token'ı        → BotFather'dan yenilenir
+#   - Anthropic anahtarı → console.anthropic.com'dan yenilenir
+#   - webhook/oturum sırrı → openssl rand -hex 32 ile yeniden üretilir
+#   - Postgres şifresi   → yeni bir tane seçilir (döküm herhangi bir şifreyle
+#                          kurulmuş Postgres'e geri yüklenebilir)
+# Geri dönülemez olan tek şey VERİ. O da bu kopyada.
+#
+# Sırların da dışarıda tutulması isteniyorsa şifreleyerek gönderin (ör. `age`)
+# ve parolayı VPS dışında saklayın — parolayı buraya yazmak hiçbir şey çözmez.
+set -euo pipefail
+
+DIZIN="${1:?kullanım: offsite.sh <yedek-dizini>}"
+ETIKET="$(basename "${DIZIN}")"
+
+# --------------------------------------------------------------------------- #
+# HEDEFİ SEÇİN — birini açın, diğerlerini silin
+# --------------------------------------------------------------------------- #
+
+# --- A) rclone (S3 / Backblaze B2 / Google Drive / Hetzner Storage Box) ---
+# Kurulum: apt install rclone && rclone config   (uzak adı: yedek)
+#
+# HEDEF="yedek:haz-yedek"
+# rclone copy "${DIZIN}" "${HEDEF}/${ETIKET}" \
+#   --exclude 'config/**' \
+#   --transfers 4 --checksum --stats-one-line
+
+# --- B) rsync + SSH (başka bir sunucu ya da Hetzner Storage Box) ---
+# Kurulum: bu VPS'te `ssh-keygen -t ed25519` ve genel anahtarı hedefe ekleyin.
+#
+# HEDEF="u123456@u123456.your-storagebox.de:/home/haz-yedek"
+# rsync -az --delete-after \
+#   --exclude 'config/' \
+#   -e "ssh -p 23 -i /root/.ssh/yedek_anahtar -o StrictHostKeyChecking=yes" \
+#   "${DIZIN}/" "${HEDEF}/${ETIKET}/"
+
+# --- C) Yalnızca veritabanı dökümünü e-posta/başka kanalla ---
+# Küçük veri için yeterli olabilir ama otomatik saklama politikası vermez.
+
+echo "offsite.sh şablon hâlinde: hiçbir hedef seçilmedi." >&2
+echo "Yukarıdaki bloklardan birini açıp HEDEF satırını doldurun." >&2
+exit 1

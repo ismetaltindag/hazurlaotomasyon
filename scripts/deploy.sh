@@ -16,6 +16,21 @@ REMOTE_DIR=${REMOTE_DIR:-/opt/haz}
 
 cd "$(dirname "$0")/.."
 
+# Kabuk script'lerinde CRLF varsa YÜKLEME. Bir kez yaşandı: Windows'ta Python
+# ile düzenlenen deploy/restore-test.sh sunucuya satır sonlarında CR ile gitti
+# ve şu hatayla açılmadı:
+#     set: pipefail: invalid option name
+# çünkü kabuk "pipefail<CR>" diye bir seçenek tanımıyor. Sessizce bozuk bir
+# script göndermek, hiç göndermemekten kötü: sunucuda yedek almadığını
+# ancak geri dönmek istediğinde öğrenirsin.
+CR=$(printf '\015')
+if grep -rlU "$CR" deploy/*.sh scripts/*.sh 2>/dev/null | grep -q .; then
+  echo "HATA: şu kabuk script'lerinde CRLF var, sunucuda çalışmaz:" >&2
+  grep -rlU "$CR" deploy/*.sh scripts/*.sh 2>/dev/null | sed 's/^/  /' >&2
+  echo "Düzeltmek için: dos2unix <dosya>  (ya da .gitattributes'a bakın)" >&2
+  exit 1
+fi
+
 echo "== Kod yükleniyor -> $HOST:$REMOTE_DIR"
 # Sırlar ve veri ASLA gönderilmiyor. `deploy/*.env` özellikle hariç: sunucudaki
 # gerçek yapılandırma orada yaşıyor.
@@ -33,6 +48,9 @@ tar -czf - \
   --exclude='run_package' \
   --exclude='_menu_tmp.xlsx' \
   --exclude='google-credentials.json' \
+  --exclude='backups' \
+  --exclude='snapshots' \
+  --exclude='deploy/offsite.sh' \
   app deploy migrations scripts tests \
   Dockerfile docker-compose.yml alembic.ini \
   requirements.txt requirements-dev.txt README.md \

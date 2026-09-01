@@ -1,7 +1,12 @@
 """SQLAlchemy modelleri — PRD §Veritabanı + §22 (audit).
 
-Not: İskelet için tek dosyada. Alembic migration'ları sonra eklenecek;
-şimdilik app.db.init.create_all ile tablolar oluşturulabilir.
+Şema **Alembic ile** yönetiliyor (`migrations/`); uygulama açılışta
+`alembic upgrade head` çalıştırıyor (bkz. app/db/init.upgrade_schema). Bu
+dosyada bir kolon eklemek tek başına yeterli değildir — karşılığında bir
+revizyon üretilmeli, yoksa üretimdeki veritabanı o kolonu hiç görmez.
+
+`Base.metadata.create_all` yalnızca testlerde kullanılıyor: testler her
+çalıştırmada boş bir veritabanı kuruyor, orada migration zinciri gereksiz.
 """
 from __future__ import annotations
 
