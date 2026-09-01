@@ -16,7 +16,15 @@ uvicorn[standard]==0.34.0
 python-telegram-bot[webhooks]==21.9
 
 # --- AI / vision ---
-anthropic==0.42.0
+# 0.42.0 DEĞİL. `vision/claude_provider.py` iki yeni parametre gönderiyor:
+# `thinking={"type": "disabled"}` ve structured output için `output_config`.
+# 0.42.0 ikisini de tanımıyor ve her fiş şu hatayla düşüyordu:
+#     TypeError: AsyncMessages.create() got an unexpected keyword argument 'thinking'
+# Testler bunu yakalamadı çünkü testler geliştirme makinesindeki **kurulu**
+# sürümle koşuyor, üretim ise bu dosyadaki **pini** kuruyor. Aynı asimetri
+# SQLite/Postgres'te de gerçek hataya yol açmıştı.
+# Bu sürüm gerçek fişlerle doğrulandı (bkz. scripts/test_ocr.py).
+anthropic==0.120.2
 
 # --- DB ---
 sqlalchemy[asyncio]==2.0.36
