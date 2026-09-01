@@ -1,0 +1,458 @@
+<!DOCTYPE html>
+<html lang="tr" data-theme="">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<title>{{BUSINESS}} · İşletme Paneli</title>
+<link rel="stylesheet" href="/panel/static/panel.css">
+</head>
+<body>
+<div class="viz-root" id="app">
+
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-mark" aria-hidden="true"></span>
+      <span class="brand-name">{{BUSINESS}}</span>
+      <!-- "Gider Paneli" değil: gelir tarafı da burada. -->
+      <span class="brand-sub">İşletme Paneli</span>
+    </div>
+    <div class="topbar-right">
+      <span class="whoami">{{USER_NAME}} · {{USER_ROLE}}</span>
+      <button type="button" id="theme-toggle" class="ghost-btn" aria-pressed="false">
+        <span id="theme-label">Koyu tema</span>
+      </button>
+      <a class="ghost-btn" href="/panel/cikis">Çıkış</a>
+    </div>
+  </header>
+
+  <!-- Modül sekmeleri: yol haritasındaki modüller geldikçe buraya bağlanır,
+       sayfa kabuğu yeniden yazılmaz. -->
+  <nav class="tabs" aria-label="Modüller">
+    <button type="button" class="tab is-active" data-tab="dashboard" aria-current="page">Özet</button>
+    <button type="button" class="tab" data-tab="expenses">Giderler</button>
+    <button type="button" class="tab" data-tab="suppliers">Tedarikçiler</button>
+    <button type="button" class="tab" data-tab="products">Ürünler</button>
+    <button type="button" class="tab" data-tab="recipes">Reçeteler</button>
+    <button type="button" class="tab" data-tab="incomes">Gelirler</button>
+    <button type="button" class="tab" disabled title="Ödeme defteri eklendikten sonra">Cari</button>
+  </nav>
+
+  <!-- Tek filtre satırı: altındaki her şeyi kapsar. -->
+  <div class="filters" role="group" aria-label="Dönem seçimi">
+    <span class="filters-label">Dönem</span>
+    <div class="period-buttons" id="period-buttons"></div>
+    <span class="filters-note" id="period-label"></span>
+  </div>
+
+  <!-- Yükleme hatası sekmeden bağımsız: eskiden Giderler'in hero satırına
+       yazılıyordu ve başka sekmedeyken hiç görünmüyordu. -->
+  <p class="load-error" id="load-error" role="status" aria-live="polite" hidden></p>
+
+  <main id="content" aria-busy="true">
+
+  <!-- Özet: işletme kontrol merkezi. Dönem seçicisine bağlı DEĞİL — KPI'lar
+       mutlak (bugün / bu ay / geçen ayın aynı gün aralığı), aksiyon listesi de
+       dönemden bağımsız. Filtrenin arkasında bekleyen iş saklanmaz. -->
+  <div class="tab-panel" data-tab-panel="dashboard">
+
+    <section class="kpis" aria-label="Bugün ve bu ay">
+      <div class="kpi">
+        <p class="kpi-label">Bugün</p>
+        <p class="kpi-value" id="kpi-today">—</p>
+        <p class="kpi-note" id="kpi-today-note"></p>
+      </div>
+      <div class="kpi">
+        <p class="kpi-label">Bu ay</p>
+        <p class="kpi-value" id="kpi-month">—</p>
+        <p class="kpi-note" id="kpi-month-note"></p>
+      </div>
+      <div class="kpi" id="kpi-change-card">
+        <p class="kpi-label">Geçen aya göre</p>
+        <!-- Yön hem renkle hem SÖZCÜKLE veriliyor: renk tek kanal olamaz. -->
+        <p class="kpi-value" id="kpi-change">—</p>
+        <p class="kpi-note" id="kpi-change-note"></p>
+      </div>
+      <div class="kpi">
+        <p class="kpi-label">Onay bekleyen</p>
+        <p class="kpi-value" id="kpi-pending">—</p>
+        <p class="kpi-note">belge</p>
+      </div>
+      <div class="kpi">
+        <p class="kpi-label">Mükerrer şüphesi</p>
+        <p class="kpi-value" id="kpi-duplicates">—</p>
+        <p class="kpi-note">belge</p>
+      </div>
+      <div class="kpi">
+        <p class="kpi-label">Problemli</p>
+        <p class="kpi-value" id="kpi-problems">—</p>
+        <p class="kpi-note">belge</p>
+      </div>
+    </section>
+
+    <section class="card" data-card="action-center">
+      <div class="card-head">
+        <h2 class="card-title">Dikkat gerekenler</h2>
+        <p class="card-note" data-slot="note"></p>
+      </div>
+      <div class="card-body" data-slot="list"></div>
+    </section>
+
+    <div class="grid">
+
+      <!-- Toplam değişim tek başına eyleme dönüşmüyor: "+%12,4" bir şey
+           yapmayı gerektirmez, "Et ve tavuk +8.400 TL" gerektirir. -->
+      <section class="card" data-card="breakdown">
+        <div class="card-head">
+          <h2 class="card-title">Değişim nereden geldi</h2>
+          <p class="card-note" data-slot="note"></p>
+        </div>
+        <div class="card-body" data-slot="list"></div>
+      </section>
+
+      <!-- Ciro girilmemiş bir dönemde brüt kârı "0 − gider" diye göstermek
+           işletmeyi tam gider kadar zararda gösterir: yanlış değil, anlamsız.
+           O yüzden kart sayı yerine "gün sonu girilmemiş" çiziyor. -->
+      <section class="card" data-card="income">
+        <div class="card-head">
+          <h2 class="card-title">Ciro ve brüt kâr</h2>
+          <p class="card-note" data-slot="note"></p>
+        </div>
+        <div class="card-body" data-slot="list"></div>
+      </section>
+
+      <!-- Ödemeler sistemde tutulmuyor (kâğıt defter). Bu yüzden kart
+           "borç" demiyor, "veresiye alım" diyor ve notu koddan geliyor. -->
+      <section class="card" data-card="credit">
+        <div class="card-head">
+          <h2 class="card-title">Veresiye alımlar</h2>
+          <p class="card-note" data-slot="note"></p>
+        </div>
+        <div class="card-body" data-slot="list"></div>
+      </section>
+
+    </div>
+
+    <section class="card wide" data-card="trend">
+      <div class="card-head">
+        <h2 class="card-title">Son 6 ay</h2>
+        <div class="view-toggle" role="group" aria-label="Görünüm">
+          <button type="button" class="toggle-btn is-active" data-view="chart">Grafik</button>
+          <button type="button" class="toggle-btn" data-view="table">Tablo</button>
+        </div>
+      </div>
+      <div class="card-body" data-slot="chart"></div>
+      <div class="card-body" data-slot="table" hidden></div>
+      <p class="card-note" data-slot="note"></p>
+    </section>
+
+    <!-- Panel doğru hesaplasa da altındaki veri eksikse sonuç yanlış olur ve
+         hiçbir uyarı çıkmaz. "Sessiz sıfır yok" kuralının dashboard'daki
+         karşılığı bu kart. -->
+    <section class="card" data-card="health" hidden>
+      <div class="card-head">
+        <h2 class="card-title">Veri sağlığı</h2>
+        <p class="card-note">Bu sayılar düzeltilmeden raporlar eksik kalır.</p>
+      </div>
+      <div class="card-body" data-slot="list"></div>
+    </section>
+
+  </div><!-- /Özet -->
+
+  <div class="tab-panel" data-tab-panel="expenses" hidden>
+
+    <!-- Karar bekleyen fişler. Dönem filtresine bilerek bağlı değil; bekleyen
+         iş, hangi ayı görüntülediğinizden bağımsız olarak görünmeli. -->
+    <section class="card inbox" data-card="inbox" hidden>
+      <div class="card-head">
+        <h2 class="card-title" id="inbox-count">Karar bekleyenler</h2>
+        <p class="card-note">Fişe tıklayın: belgenin görüntüsüyle birlikte açılır.</p>
+        <!-- Özet'teki bir satıra tıklanınca kuyruk o kovaya daralır. Daraltma
+             görünür ve geri alınabilir olmak zorunda: gizli bir filtre,
+             "başka bekleyen iş yok" yanılgısı üretir. -->
+        <p class="inbox-filter" id="inbox-filter" hidden></p>
+      </div>
+      <div class="card-body" data-slot="list"></div>
+    </section>
+
+    <section class="hero card" aria-labelledby="hero-label">
+      <p class="hero-label" id="hero-label">Onaylanmış gider toplamı</p>
+      <p class="hero-value" id="hero-value">—</p>
+      <p class="hero-meta" id="hero-meta">Yükleniyor…</p>
+    </section>
+
+    <section class="tiles" aria-label="Dönem özeti">
+      <div class="tile">
+        <p class="tile-label">Kayıt</p>
+        <p class="tile-value" id="tile-count">—</p>
+      </div>
+      <div class="tile">
+        <p class="tile-label">Ara toplam</p>
+        <p class="tile-value" id="tile-subtotal">—</p>
+      </div>
+      <div class="tile">
+        <p class="tile-label">KDV</p>
+        <p class="tile-value" id="tile-vat">—</p>
+      </div>
+      <div class="tile">
+        <p class="tile-label">Fiş başına ortalama</p>
+        <p class="tile-value" id="tile-average">—</p>
+      </div>
+    </section>
+
+    <div class="grid">
+
+      <section class="card wide" data-card="months">
+        <div class="card-head">
+          <h2 class="card-title">Aya göre gider</h2>
+          <div class="view-toggle" role="group" aria-label="Görünüm">
+            <button type="button" class="toggle-btn is-active" data-view="chart">Grafik</button>
+            <button type="button" class="toggle-btn" data-view="table">Tablo</button>
+          </div>
+        </div>
+        <div class="card-body" data-slot="chart"></div>
+        <div class="card-body" data-slot="table" hidden></div>
+      </section>
+
+      <section class="card" data-card="suppliers">
+        <div class="card-head">
+          <h2 class="card-title">Tedarikçiye göre</h2>
+          <div class="view-toggle" role="group" aria-label="Görünüm">
+            <button type="button" class="toggle-btn is-active" data-view="chart">Grafik</button>
+            <button type="button" class="toggle-btn" data-view="table">Tablo</button>
+          </div>
+        </div>
+        <div class="card-body" data-slot="chart"></div>
+        <div class="card-body" data-slot="table" hidden></div>
+        <p class="card-note" data-slot="note"></p>
+      </section>
+
+      <section class="card" data-card="payments">
+        <div class="card-head">
+          <h2 class="card-title">Ödeme şekli</h2>
+          <div class="view-toggle" role="group" aria-label="Görünüm">
+            <button type="button" class="toggle-btn is-active" data-view="chart">Grafik</button>
+            <button type="button" class="toggle-btn" data-view="table">Tablo</button>
+          </div>
+        </div>
+        <div class="card-body" data-slot="chart"></div>
+        <div class="card-body" data-slot="table" hidden></div>
+      </section>
+
+      <!-- Kategori bilerek yalnızca tablo: kayıtların neredeyse tamamı şu an
+           "(atanmadı)" olduğu için grafik tek çubuğa düşerdi. -->
+      <section class="card" data-card="categories">
+        <div class="card-head">
+          <h2 class="card-title">Kategoriye göre</h2>
+        </div>
+        <div class="card-body" data-slot="table"></div>
+      </section>
+
+    </div>
+
+    <section class="card" data-card="records">
+      <div class="card-head">
+        <h2 class="card-title">Kayıtlar</h2>
+        <p class="card-note" data-slot="note"></p>
+      </div>
+      <div class="card-body table-scroll" data-slot="table"></div>
+    </section>
+
+    <!-- Kategorisiz kayıtlar TEDARİKÇİYE GÖRE gruplu: 15 kayıt 9 tedarikçiye
+         düşüyor, yani 15 değil 9 karar. "Sonraki fişlere de uygula" işaretiyle
+         seçim tedarikçinin varsayılanı olur ve gelecek fişler kendiliğinden
+         kategorilenir — kartın asıl değeri bu. -->
+    <section class="card" data-card="categorize" hidden>
+      <div class="card-head">
+        <h2 class="card-title">Kategorisiz kayıtlar</h2>
+        <p class="card-note" data-slot="note"></p>
+      </div>
+      <div class="card-body" data-slot="list"></div>
+      <p class="card-note" data-slot="status"></p>
+    </section>
+
+    <!-- Arşivle ve temizle. Yalnızca admin görür; JS kart görünürlüğünü
+         sunucudan gelen 403'e göre ayarlıyor.
+
+         İkinci bir "emin misiniz?" sorusu YOK — kullanıcı temizle dediğinde
+         temizlenir. Güvence soruda değil SIRADA: arşiv üretilip diske
+         yazılıp doğrulanmadan hiçbir kayıt silinmiyor. Bu yüzden düğmenin
+         yanında listenin tamamı duruyor; ne gittiğini basmadan önce
+         görüyorsunuz. -->
+    <section class="card danger" data-card="cleanup" hidden>
+      <div class="card-head">
+        <h2 class="card-title">Arşivle ve temizle</h2>
+        <p class="card-note" data-slot="note"></p>
+      </div>
+      <div class="card-body">
+        <div class="cleanup-controls">
+          <label class="cleanup-label" for="cleanup-before">Bu tarihten öncesi</label>
+          <input type="date" id="cleanup-before" class="cleanup-date">
+          <button type="button" id="cleanup-run" class="danger-btn">
+            Arşivle ve temizle
+          </button>
+        </div>
+        <p class="cleanup-summary" data-slot="summary"></p>
+        <div class="table-scroll" data-slot="table"></div>
+      </div>
+      <p class="card-note" data-slot="archives"></p>
+    </section>
+
+  </div><!-- /Giderler -->
+
+  <div class="tab-panel" data-tab-panel="suppliers" hidden>
+
+    <section class="card" data-card="merge-queue" hidden>
+      <div class="card-head">
+        <h2 class="card-title">Karar bekleyen tedarikçi soruları</h2>
+      </div>
+      <div class="card-body" data-slot="list"></div>
+      <!-- Karar artık burada da verilebiliyor. Telegram'daki fiş mesajı
+           aylar önce kaybolmuş olabilir; kararın oraya bağlı kalması
+           soruların süresiz beklemesi demekti. -->
+      <p class="card-note" data-slot="status"></p>
+    </section>
+
+    <section class="card" data-card="supplier-list">
+      <div class="card-head">
+        <h2 class="card-title">Tedarikçiler</h2>
+        <p class="card-note" data-slot="note"></p>
+      </div>
+      <div class="card-body table-scroll" data-slot="table"></div>
+    </section>
+
+  </div><!-- /Tedarikçiler -->
+
+  <div class="tab-panel" data-tab-panel="products" hidden>
+
+    <section class="card wide" data-card="product-spend">
+      <div class="card-head">
+        <h2 class="card-title">Harcamaya göre ürünler</h2>
+        <div class="view-toggle" role="group" aria-label="Görünüm">
+          <button type="button" class="toggle-btn is-active" data-view="chart">Grafik</button>
+          <button type="button" class="toggle-btn" data-view="table">Tablo</button>
+        </div>
+      </div>
+      <div class="card-body" data-slot="chart"></div>
+      <div class="card-body" data-slot="table" hidden></div>
+    </section>
+
+    <!-- Fiyati olmayan urunler. Siralama RECETE KULLANIMINA gore: gercek
+         veride "TUZ" 18 recetenin maliyetini bloke ediyordu, 135 fiyatsiz
+         kartin hepsini esit gostermek o bilgiyi gizlemek olurdu.
+
+         Elle girilen fiyat belgeden gelenin yerine GECMEZ; yalnizca hic belge
+         fiyati yokken kullanilir ve her yerde "elle" diye etiketlenir. KDV
+         tabani sorulmak zorunda: recete motoru tabani satir kalemlerinden
+         okuyor, elle fiyat girilen urunde satir kalemi yok. -->
+    <section class="card" data-card="pricing-gaps" hidden>
+      <div class="card-head">
+        <h2 class="card-title">Fiyatı olmayan ürünler</h2>
+        <p class="card-note" data-slot="note"></p>
+      </div>
+      <div class="card-body" data-slot="list"></div>
+      <p class="card-note" data-slot="status"></p>
+    </section>
+
+    <section class="card" data-card="product-prices">
+      <div class="card-head">
+        <h2 class="card-title">Birim fiyatlar</h2>
+        <p class="card-note" data-slot="note"></p>
+      </div>
+      <div class="card-body table-scroll" data-slot="table"></div>
+    </section>
+
+  </div><!-- /Ürünler -->
+
+  <div class="tab-panel" data-tab-panel="recipes" hidden>
+
+    <!-- Eşleşmeyen malzemeler İSME GÖRE gruplu: 56 satır 32 isme düşüyor
+         ("DOMATES" altı reçetede geçiyor, bir kez eşleştirilince altısı da
+         bağlanıyor). Zayıf öneri gösterilmiyor — yanlış eşleşen malzeme
+         eşleşmemiş malzemeden kötü: biri maliyeti eksik bırakır, öbürü
+         YANLIŞ hesaplar ve hiçbir uyarı çıkmaz. -->
+    <section class="card" data-card="ingredients" hidden>
+      <div class="card-head">
+        <h2 class="card-title">Ürün kartına bağlanmamış malzemeler</h2>
+        <p class="card-note" data-slot="note"></p>
+      </div>
+      <div class="card-body" data-slot="list"></div>
+      <p class="card-note" data-slot="status"></p>
+    </section>
+
+    <section class="card" data-card="recipe-list">
+      <div class="card-head">
+        <h2 class="card-title">Porsiyon maliyetleri</h2>
+        <p class="card-note" data-slot="note"></p>
+      </div>
+      <div class="card-body" data-slot="list"></div>
+      <p class="card-note">
+        Reçete girişi Telegram'dan: <code>/receteekle</code>. Maliyeti eksik
+        reçetelerde tutar gösterilmez — yarım hesap, menü fiyatını olduğundan
+        iyi gösterirdi.
+      </p>
+    </section>
+
+  </div><!-- /Reçeteler -->
+
+  <div class="tab-panel" data-tab-panel="incomes" hidden>
+
+    <section class="card" data-card="income-summary">
+      <div class="card-head">
+        <h2 class="card-title">Ciro özeti</h2>
+        <p class="card-note" data-slot="note"></p>
+      </div>
+      <div class="card-body" data-slot="list"></div>
+    </section>
+
+    <section class="card wide" data-card="income-days">
+      <div class="card-head">
+        <h2 class="card-title">Gün gün ciro</h2>
+        <div class="view-toggle" role="group" aria-label="Görünüm">
+          <button type="button" class="toggle-btn is-active" data-view="chart">Grafik</button>
+          <button type="button" class="toggle-btn" data-view="table">Tablo</button>
+        </div>
+      </div>
+      <div class="card-body" data-slot="chart"></div>
+      <div class="card-body" data-slot="table" hidden></div>
+      <!-- Eksik gün sayısı grafiğin ALTINDA yazıyor: boşluk grafikte sıfır
+           gibi değil, "veri yok" olarak okunmak zorunda. -->
+      <p class="card-note" data-slot="note"></p>
+    </section>
+
+    <section class="card" data-card="income-list">
+      <div class="card-head">
+        <h2 class="card-title">Gün sonu raporları</h2>
+        <p class="card-note" data-slot="note"></p>
+      </div>
+      <div class="card-body table-scroll" data-slot="table"></div>
+      <p class="card-note">
+        Giriş Telegram'dan: <code>/gunsonu</code> yazıp Z raporunun fotoğrafını
+        gönderin. Ciro ve tarih okunamayan rapor onaya gönderilemez.
+      </p>
+    </section>
+
+  </div><!-- /Gelirler -->
+
+  </main>
+
+  <div class="viz-tooltip" id="tooltip" role="status" aria-live="polite" hidden></div>
+
+  <!-- Fiş detayı: belgenin görüntüsü solda, okunan alanlar sağda. Onay ve ret
+       yalnızca burada — belgeye bakmadan karar verilmesin diye. -->
+  <div class="drawer-backdrop" id="drawer-backdrop" hidden></div>
+  <aside class="drawer" id="drawer" role="dialog" aria-modal="true"
+         aria-labelledby="drawer-title" hidden>
+    <header class="drawer-head">
+      <h2 class="drawer-title" id="drawer-title">Fiş</h2>
+      <span class="chip chip-quiet" id="drawer-status"></span>
+      <button type="button" class="ghost-btn drawer-close" id="drawer-close"
+              aria-label="Kapat">✕</button>
+    </header>
+    <div class="drawer-message" id="drawer-message" role="status" aria-live="polite" hidden></div>
+    <div class="drawer-body" id="drawer-body"></div>
+  </aside>
+</div>
+<script src="/panel/static/panel.js"></script>
+</body>
+</html>

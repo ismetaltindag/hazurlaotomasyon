@@ -1,0 +1,773 @@
+"""Panel HTTP yüzeyi — HTML kabuğu, giriş akışı ve JSON API.
+
+Sayfa şablonları `templates/` altında düz HTML; şablon motoru eklemedik çünkü
+tek yaptığı iş birkaç placeholder doldurmak (yeni bağımlılık, ek yüzey). Veri
+tarayıcıya HTML'e gömülerek değil, `/panel/api/ozet` üzerinden gidiyor.
+"""
+from __future__ import annotations
+
+import hmac
+import logging
+from datetime import date, datetime, timezone
+from pathlib import Path
+
+from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.config import settings
+from app.core.enums import MergeStatus, ReceiptStatus, Role
+from app.db.models import (
+    ExpenseRecord,
+    Personnel,
+    Receipt,
+    SupplierMergeSuggestion,
+)
+from app.db.session import get_session
+from app.services import archive
+from app.services import curation
+from app.services import expense as svc
+from app.services import report as rpt
+from app.services import supplier_registry as registry
+from app.services import sheets
+from app.web import api, auth
+
+logger = logging.getLogger(__name__)
+
+router = APIRouter(prefix="/panel", tags=["panel"])
+
+TEMPLATES = Path(__file__).parent / "templates"
+
+# Giriş sayfasında gösterilecek hata metinleri. Sunucu tarafında koda
+# eşlenir — kullanıcıdan gelen metni sayfaya basmıyoruz.
+ONLY_ADMIN = "Bu işlem yalnızca işletme sahibi (admin) içindir."
+
+LOGIN_ERRORS: dict[str, str] = {
+    "imza": "Telegram girişi doğrulanamadı. Lütfen tekrar deneyin.",
+    "sure": "Giriş bağlantısının süresi doldu. Lütfen tekrar deneyin.",
+    "eksik": "Telegram giriş verisi eksik geldi.",
+    "kayit": "Bu Telegram hesabı personel listesinde bulunamadı ya da pasif.",
+    "yetki": "Panele yalnızca yönetici ve işletme sahibi girebilir.",
+    "sifre": "Şifre hatalı.",
+    "kapali": "Panel girişi yapılandırılmamış.",
+}
+
+# Panel sayfası kendi kaynakları dışında hiçbir şey yüklemez.
+CSP_PANEL = (
+    "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; "
+    "connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+)
+# Giriş sayfası Telegram'ın widget script'ini ve oauth iframe'ini yükler.
+CSP_LOGIN = (
+    "default-src 'none'; script-src 'self' https://telegram.org; style-src 'self'; "
+    "img-src 'self' data: https://t.me; connect-src 'self'; "
+    "frame-src https://oauth.telegram.org; base-uri 'none'; form-action 'none'; "
+    "frame-ancestors 'none'"
+)
+
+
+def _render(name: str, replacements: dict[str, str], *, csp: str) -> HTMLResponse:
+    html = (TEMPLATES / name).read_text(encoding="utf-8")
+    for key, value in replacements.items():
+        html = html.replace("{{" + key + "}}", value)
+    return HTMLResponse(
+        html,
+        headers={
+            "Content-Security-Policy": csp,
+            "X-Frame-Options": "DENY",
+            "Referrer-Policy": "same-origin",
+            # Panelde para verisi var; ara katmanlar önbelleğe almasın.
+            "Cache-Control": "no-store",
+        },
+    )
+
+
+def _parse_cutoff(value: str) -> date | None:
+    """"2026-09-01" -> date. Boşsa içinde bulunulan ayın 1'i.
+
+    Geçersiz bir tarihte **varsayılana düşmüyor**, None döner: "1 Eylül"
+    yazmak isteyip yanlış yazan biri için sessizce başka bir tarihi silmek,
+    hata vermekten çok daha kötü.
+    """
+    if not value.strip():
+        return datetime.now(timezone.utc).astimezone(rpt.TZ).date().replace(day=1)
+    try:
+        return date.fromisoformat(value.strip())
+    except ValueError:
+        return None
+
+
+def _login_redirect(code: str) -> RedirectResponse:
+    return RedirectResponse(f"/panel/giris?hata={code}", status_code=303)
+
+
+# --------------------------------------------------------------------------- #
+# Sayfalar
+# --------------------------------------------------------------------------- #
+@router.get("", response_class=HTMLResponse)
+async def panel_page(request: Request) -> HTMLResponse:
+    user = auth.current_user(request)
+    if user is None:
+        return RedirectResponse("/panel/giris", status_code=303)
+    return _render(
+        "panel.html",
+        {
+            "USER_NAME": _escape(user.name),
+            "USER_ROLE": _escape(user.role_label),
+            # İki işletme ayrı kurulum olarak çalışıyor (ortak DB yok); iki
+            # sekme açıkken hangisine bakıldığını söyleyen tek şey bu.
+            "BUSINESS": _escape(settings.business_name),
+        },
+        csp=CSP_PANEL,
+    )
+
+
+@router.get("/giris", response_class=HTMLResponse)
+async def login_page(request: Request, hata: str = "") -> HTMLResponse:
+    if auth.current_user(request) is not None:
+        return RedirectResponse("/panel", status_code=303)
+
+    widget_ready = bool(settings.telegram_bot_username and settings.panel_auth_url)
+    return _render(
+        "login.html",
+        {
+            "BUSINESS": _escape(settings.business_name),
+            "ERROR": _escape(LOGIN_ERRORS.get(hata, "")),
+            "BOT_USERNAME": _escape(settings.telegram_bot_username),
+            "AUTH_URL": _escape(settings.panel_auth_url),
+            "WIDGET_HIDDEN": "" if widget_ready else "hidden",
+            "WIDGET_MISSING_HIDDEN": "hidden" if widget_ready else "",
+            "DEV_HIDDEN": "" if settings.panel_dev_password else "hidden",
+        },
+        csp=CSP_LOGIN,
+    )
+
+
+@router.get("/cikis")
+async def logout() -> RedirectResponse:
+    response = RedirectResponse("/panel/giris", status_code=303)
+    auth.clear_session(response)
+    return response
+
+
+# --------------------------------------------------------------------------- #
+# Giriş akışı
+# --------------------------------------------------------------------------- #
+@router.get("/auth/telegram")
+async def telegram_callback(
+    request: Request, session: AsyncSession = Depends(get_session)
+) -> RedirectResponse:
+    try:
+        telegram_user_id = auth.verify_telegram_login(dict(request.query_params))
+    except auth.LoginError as exc:
+        code = {
+            "Giriş bağlantısının süresi doldu, tekrar deneyin.": "sure",
+            "Telegram giriş verisi eksik.": "eksik",
+        }.get(str(exc), "imza")
+        logger.warning("Panel girişi reddedildi: %s", exc)
+        return _login_redirect(code)
+
+    person = await svc.get_active_personnel(session, telegram_user_id)
+    if person is None:
+        logger.warning("Panel girişi: tanımsız/pasif Telegram id %s", telegram_user_id)
+        return _login_redirect("kayit")
+    if person.role not in auth.PANEL_ROLES:
+        logger.warning("Panel girişi: yetersiz rol (%s) id %s", person.role, telegram_user_id)
+        return _login_redirect("yetki")
+
+    user = auth.PanelUser(
+        id=person.id,
+        telegram_user_id=person.telegram_user_id,
+        name=person.name,
+        role=person.role,
+    )
+    response = RedirectResponse("/panel", status_code=303)
+    auth.attach_session(response, user)
+    logger.info("Panel girişi: %s (%s)", person.name, person.role.value)
+    return response
+
+
+@router.post("/auth/dev")
+async def dev_login(
+    request: Request, session: AsyncSession = Depends(get_session)
+) -> JSONResponse:
+    """Lokal geliştirme girişi — Telegram domaini gerektirmez.
+
+    `PANEL_DEV_PASSWORD` boşsa endpoint yoktur (404). Doluysa oturum, sistemdeki
+    ilk aktif admin adına açılır.
+    """
+    if not settings.panel_dev_password:
+        raise HTTPException(status_code=404, detail="Kapalı.")
+
+    body = await request.json()
+    given = str(body.get("password", ""))
+    if not hmac.compare_digest(given, settings.panel_dev_password):
+        return JSONResponse({"error": LOGIN_ERRORS["sifre"]}, status_code=401)
+
+    person = await svc.get_first_panel_user(session)
+    if person is None:
+        return JSONResponse(
+            {"error": "Sistemde yönetici/admin tanımlı değil (BOOTSTRAP_ADMIN_IDS)."},
+            status_code=409,
+        )
+
+    user = auth.PanelUser(
+        id=person.id,
+        telegram_user_id=person.telegram_user_id,
+        name=person.name,
+        role=person.role,
+    )
+    response = JSONResponse({"ok": True})
+    auth.attach_session(response, user)
+    logger.warning("Panel'e GELİŞTİRME ŞİFRESİYLE giriş yapıldı: %s", person.name)
+    return response
+
+
+# --------------------------------------------------------------------------- #
+# JSON API
+# --------------------------------------------------------------------------- #
+def _check_period(period: str) -> None:
+    if period not in rpt.PERIOD_LABELS:
+        raise HTTPException(status_code=400, detail="Bilinmeyen dönem.")
+
+
+@router.get("/api/gosterge")
+async def dashboard(
+    session: AsyncSession = Depends(get_session),
+    user: auth.PanelUser = Depends(auth.require_api_user),
+) -> JSONResponse:
+    """Yönetici dashboard'u. Dönem parametresi **yok**: KPI'lar mutlak
+    (bugün / bu ay / geçen ayın aynı aralığı), aksiyon listesi ise dönemden
+    bağımsız. Dönem seçicisine bağlamak, bekleyen işi filtrenin arkasında
+    saklamak olurdu."""
+    return JSONResponse(
+        await api.build_dashboard(session), headers={"Cache-Control": "no-store"}
+    )
+
+
+@router.get("/api/ozet")
+async def summary(
+    period: str = "this_month",
+    session: AsyncSession = Depends(get_session),
+    user: auth.PanelUser = Depends(auth.require_api_user),
+) -> JSONResponse:
+    _check_period(period)
+    payload = await api.build_summary(session, period)
+    payload["user"] = {"name": user.name, "role": user.role_label}
+    return JSONResponse(payload, headers={"Cache-Control": "no-store"})
+
+
+@router.get("/api/tedarikciler")
+async def suppliers(
+    period: str = "this_month",
+    session: AsyncSession = Depends(get_session),
+    user: auth.PanelUser = Depends(auth.require_api_user),
+) -> JSONResponse:
+    _check_period(period)
+    return JSONResponse(
+        await api.build_suppliers(session, period), headers={"Cache-Control": "no-store"}
+    )
+
+
+@router.get("/api/receteler")
+async def recipes(
+    period: str = "this_month",
+    session: AsyncSession = Depends(get_session),
+    user: auth.PanelUser = Depends(auth.require_api_user),
+) -> JSONResponse:
+    _check_period(period)
+    return JSONResponse(
+        await api.build_recipes(session, period), headers={"Cache-Control": "no-store"}
+    )
+
+
+@router.get("/api/urunler")
+async def products(
+    period: str = "this_month",
+    session: AsyncSession = Depends(get_session),
+    user: auth.PanelUser = Depends(auth.require_api_user),
+) -> JSONResponse:
+    _check_period(period)
+    return JSONResponse(
+        await api.build_products(session, period), headers={"Cache-Control": "no-store"}
+    )
+
+
+@router.get("/api/duzeltme")
+async def curation_queue(
+    session: AsyncSession = Depends(get_session),
+    user: auth.PanelUser = Depends(auth.require_api_user),
+) -> JSONResponse:
+    """Düzeltme kuyruğu — kategorisiz kayıtlar ve eşleşmeyen malzemeler."""
+    return JSONResponse(
+        await api.build_curation(session), headers={"Cache-Control": "no-store"}
+    )
+
+
+@router.post("/api/kategori-ata")
+async def assign_category(
+    request: Request,
+    session: AsyncSession = Depends(get_session),
+    user: auth.PanelUser = Depends(auth.require_api_user),
+) -> JSONResponse:
+    """Bir tedarikçinin kategorisiz kayıtlarına toplu kategori atar."""
+    person = await _acting_personnel(session, user)
+    body = await request.json()
+    try:
+        result = await curation.assign_category(
+            session,
+            receipt_ids=[int(i) for i in body.get("receipt_ids", [])],
+            category_id=int(body.get("category_id")),
+            actor=person,
+            set_supplier_default=bool(body.get("set_default")),
+        )
+    except (TypeError, ValueError) as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+
+    message = f"{result.updated} kayda \"{result.category_label}\" atandı"
+    if result.supplier_default_set:
+        message += " · tedarikçinin varsayılanı da yazıldı, sonraki fişler otomatik"
+    return JSONResponse({"ok": True, "message": message, "updated": result.updated})
+
+
+@router.post("/api/malzeme-esle")
+async def link_ingredient(
+    request: Request,
+    session: AsyncSession = Depends(get_session),
+    user: auth.PanelUser = Depends(auth.require_api_user),
+) -> JSONResponse:
+    """Reçete malzemesini ürün kartına bağlar — aynı adı taşıyan her satırı."""
+    person = await _acting_personnel(session, user)
+    body = await request.json()
+    try:
+        result = await curation.link_ingredient(
+            session,
+            raw_name=str(body.get("raw_name", "")),
+            product_id=int(body.get("product_id")),
+            actor=person,
+        )
+    except (TypeError, ValueError) as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+
+    message = (
+        f"\"{result.raw_name}\" → {result.product_name} "
+        f"({result.rows_linked} satır bağlandı)"
+    )
+    if result.alias_created:
+        message += " · takma ad yazıldı, bu yazım bir daha sorulmayacak"
+    return JSONResponse({"ok": True, "message": message})
+
+
+@router.post("/api/urun/{product_id}/elle-fiyat")
+async def set_manual_price(
+    product_id: int,
+    request: Request,
+    session: AsyncSession = Depends(get_session),
+    user: auth.PanelUser = Depends(auth.require_api_user),
+) -> JSONResponse:
+    """Ürün kartına elle referans fiyat. Boş fiyat = temizle.
+
+    Bu fiyat belgeden gelenin **yerine geçmez**; yalnızca hiç belge fiyatı
+    yokken kullanılır ve "elle" olarak etiketlenir.
+    """
+    person = await _acting_personnel(session, user)
+    body = await request.json()
+    try:
+        result = await curation.set_manual_price(
+            session,
+            product_id,
+            actor=person,
+            price=body.get("price"),
+            unit=body.get("unit"),
+            vat_included=bool(body.get("vat_included", True)),
+            vat_percent=body.get("vat_percent"),
+            note=body.get("note"),
+        )
+    except ValueError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+
+    if result.cleared:
+        return JSONResponse(
+            {"ok": True, "message": f"{result.product_name}: elle fiyat kaldırıldı."}
+        )
+    basis = "KDV dahil" if result.vat_included else "KDV hariç"
+    return JSONResponse(
+        {
+            "ok": True,
+            "message": (
+                f"{result.product_name}: {rpt.money(result.unit_price)}"
+                + (f" / {result.unit}" if result.unit else "")
+                + f" · {basis} · KDV %{result.vat_percent:g}"
+            ),
+        }
+    )
+
+
+@router.post("/api/tedarikci-birlestir")
+async def decide_merge(
+    request: Request,
+    session: AsyncSession = Depends(get_session),
+    user: auth.PanelUser = Depends(auth.require_api_user),
+) -> JSONResponse:
+    """"Aynı firma mı?" kararı — Telegram butonlarıyla aynı sonucu doğurur."""
+    person = await _acting_personnel(session, user)
+    body = await request.json()
+    suggestion_id = body.get("suggestion_id")
+    accept = bool(body.get("accept"))
+    if suggestion_id is None:
+        raise HTTPException(status_code=400, detail="Öneri seçilmedi.")
+
+    suggestion = await session.get(SupplierMergeSuggestion, int(suggestion_id))
+    if suggestion is None:
+        raise HTTPException(status_code=404, detail="Tedarikçi önerisi bulunamadı.")
+    if suggestion.status is not MergeStatus.pending:
+        # İki yönetici aynı anda basmış olabilir; ikincisi sessizce ezmesin.
+        # Telegram akışındaki aynı koruma.
+        return JSONResponse(
+            {"error": "Bu tedarikçi sorusu daha önce karara bağlanmış."},
+            status_code=409,
+        )
+
+    if accept:
+        target, source_name = await registry.accept_merge(session, suggestion, person)
+        message = f"Birleştirildi: “{source_name}” → “{target.name}”"
+    else:
+        await registry.reject_merge(session, suggestion, person)
+        message = "Ayrı firma olarak tutuldu. Bu çift bir daha sorulmayacak."
+    return JSONResponse({"ok": True, "message": message})
+
+
+@router.patch("/api/recete/{recipe_id}")
+async def edit_recipe(
+    recipe_id: int,
+    request: Request,
+    session: AsyncSession = Depends(get_session),
+    user: auth.PanelUser = Depends(auth.require_api_user),
+) -> JSONResponse:
+    """Menü fiyatı ve satış KDV oranı — food cost'un ikinci yarısı."""
+    person = await _acting_personnel(session, user)
+    body = await request.json()
+    try:
+        result = await curation.update_recipe(
+            session,
+            recipe_id,
+            actor=person,
+            menu_price=body.get("menu_price"),
+            menu_vat_percent=body.get("menu_vat_percent"),
+        )
+    except ValueError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+
+    if not result.changed:
+        return JSONResponse({"ok": True, "message": "Değişiklik yok."})
+    return JSONResponse(
+        {
+            "ok": True,
+            "message": f"{result.recipe_name} güncellendi.",
+            "menu_price": rpt.money(result.menu_price) if result.menu_price else "—",
+        }
+    )
+
+
+@router.get("/api/temizlik")
+async def cleanup_preview(
+    before: str = "",
+    session: AsyncSession = Depends(get_session),
+    user: auth.PanelUser = Depends(auth.require_api_user),
+) -> JSONResponse:
+    """Silinecek kayıtların önizlemesi. Yalnızca **admin** görebilir."""
+    if user.role is not Role.admin:
+        raise HTTPException(status_code=403, detail=ONLY_ADMIN)
+    return JSONResponse(
+        await api.build_cleanup(session, _parse_cutoff(before)),
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+@router.post("/api/temizlik")
+async def cleanup_run(
+    request: Request,
+    session: AsyncSession = Depends(get_session),
+    user: auth.PanelUser = Depends(auth.require_api_user),
+) -> JSONResponse:
+    """Arşivle ve temizle — tek çağrı, ikinci onay sormaz.
+
+    Güvence ikinci bir soruda değil **sırada**: arşiv üretilip diske yazılıp
+    doğrulanmadan silme adımına hiç geçilmiyor (bkz. `archive.archive_and_purge`).
+    Bir hata çıkarsa hiçbir kayıt silinmemiş olur.
+    """
+    if user.role is not Role.admin:
+        raise HTTPException(status_code=403, detail=ONLY_ADMIN)
+
+    person = await _acting_personnel(session, user)
+    body = await request.json()
+    cutoff = _parse_cutoff(str(body.get("before", "")))
+    if cutoff is None:
+        raise HTTPException(status_code=400, detail="Kesme tarihi geçersiz.")
+
+    try:
+        result = await archive.archive_and_purge(session, cutoff, person)
+    except ValueError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=409)
+    except OSError:
+        logger.exception("Arşiv yazılamadı; hiçbir kayıt silinmedi")
+        return JSONResponse(
+            {"error": "Arşiv diske yazılamadı. Hiçbir kayıt silinmedi."},
+            status_code=500,
+        )
+
+    logger.warning(
+        "Arşivle ve temizle: %s kayıt silindi (%s), arşiv %s",
+        result.receipts, person.name, result.archive_name,
+    )
+    return JSONResponse(
+        {
+            "ok": True,
+            "archive_name": result.archive_name,
+            "download": f"/panel/arsiv/{result.archive_name}",
+            "summary": result.summary(),
+            "receipts": result.receipts,
+            "files_archived": result.files_archived,
+            "files_failed": result.files_failed,
+            "sheets_error": result.sheets_error,
+        }
+    )
+
+
+@router.get("/arsiv/{name}")
+async def download_archive(
+    name: str, request: Request
+) -> FileResponse:
+    """Arşiv indirme — oturum + dizin kökü doğrulanır.
+
+    Ad kullanıcıdan geliyor; `resolve_archive` arşiv klasörünün dışına çıkışı
+    engelliyor. Fiş görüntüsü servis eden uçtaki aynı kural.
+    """
+    user = auth.current_user(request)
+    if user is None:
+        raise HTTPException(status_code=401, detail="Oturum bulunamadı.")
+    if user.role is not Role.admin:
+        raise HTTPException(status_code=403, detail=ONLY_ADMIN)
+
+    try:
+        path = archive.resolve_archive(name)
+    except FileNotFoundError:
+        raise HTTPException(status_code=404, detail="Arşiv bulunamadı.")
+
+    return FileResponse(
+        path,
+        media_type="application/zip",
+        filename=path.name,
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+@router.get("/api/gelirler")
+async def incomes(
+    period: str = "this_month",
+    session: AsyncSession = Depends(get_session),
+    user: auth.PanelUser = Depends(auth.require_api_user),
+) -> JSONResponse:
+    _check_period(period)
+    return JSONResponse(
+        await api.build_incomes(session, period), headers={"Cache-Control": "no-store"}
+    )
+
+
+# --------------------------------------------------------------------------- #
+# Fiş kuyruğu, detay, görsel ve eylemler
+# --------------------------------------------------------------------------- #
+async def _acting_personnel(session: AsyncSession, user: auth.PanelUser) -> Personnel:
+    """Çerezdeki kimliği DB'ye karşı yeniden doğrular.
+
+    Çerez 12 saat geçerli; bu sürede kişi pasife alınmış ya da rolü düşürülmüş
+    olabilir. "Kim" sorusunun cevabı çerezde, "hâlâ yetkili mi" sorusununki
+    veritabanında.
+    """
+    person = await svc.get_active_personnel(session, user.telegram_user_id)
+    if person is None or person.role not in auth.PANEL_ROLES:
+        raise HTTPException(status_code=403, detail="Yetkiniz kaldırılmış görünüyor.")
+    return person
+
+
+async def _notify(telegram_user_id: int, text: str) -> None:
+    """Panelden alınan kararı Telegram'dan bildirir — sessiz başarısız olur.
+
+    Bildirim gitmezse karar geçersiz olmaz; kayıt zaten DB'de kesinleşti.
+    """
+    try:
+        from app.main import application  # döngüsel import olmasın diye burada
+
+        await application.bot.send_message(chat_id=telegram_user_id, text=text)
+    except Exception:  # noqa: BLE001
+        logger.warning("Panel kararı Telegram'dan bildirilemedi: %s", telegram_user_id)
+
+
+async def _sync_sheets(session: AsyncSession, receipt_id: int) -> str:
+    """Onay/ret sonrası Google Sheets'i eşitler; kullanıcıya gösterilecek not."""
+    if not sheets.is_enabled():
+        return ""
+    try:
+        result = await sheets.sync_receipt(session, receipt_id)
+    except sheets.SheetsError:
+        return "Google Sheets'e yazılamadı; kayıt güvende, /senkronize ile tabloyu yenileyin."
+    return {"yazıldı": "Google Sheets'e işlendi.", "silindi": "Google Sheets'ten kaldırıldı."}.get(
+        result, ""
+    )
+
+
+@router.get("/api/kuyruk")
+async def inbox(
+    session: AsyncSession = Depends(get_session),
+    user: auth.PanelUser = Depends(auth.require_api_user),
+) -> JSONResponse:
+    return JSONResponse(await api.build_inbox(session), headers={"Cache-Control": "no-store"})
+
+
+@router.get("/api/fis/{receipt_id}")
+async def receipt_detail(
+    receipt_id: int,
+    session: AsyncSession = Depends(get_session),
+    user: auth.PanelUser = Depends(auth.require_api_user),
+) -> JSONResponse:
+    detail = await api.build_detail(session, receipt_id)
+    if detail is None:
+        raise HTTPException(status_code=404, detail="Fiş bulunamadı.")
+    return JSONResponse(detail, headers={"Cache-Control": "no-store"})
+
+
+@router.get("/fis/{receipt_id}/gorsel")
+async def receipt_image(
+    receipt_id: int,
+    request: Request,
+    session: AsyncSession = Depends(get_session),
+) -> FileResponse:
+    """Fişin özgün görüntüsü — yalnızca oturum açmış yönetici görebilir.
+
+    Dosyalar `storage/` altında ve statik olarak **serve edilmiyor**; tek yol
+    burası. Yol DB'den geliyor ama yine de storage kökünün altında olduğu
+    doğrulanıyor: bir gün oraya dışarıdan değer yazılırsa dosya sistemi
+    gezilemesin.
+    """
+    if auth.current_user(request) is None:
+        raise HTTPException(status_code=401, detail="Oturum bulunamadı.")
+
+    receipt = await session.get(Receipt, receipt_id)
+    if receipt is None or not receipt.file_path:
+        raise HTTPException(status_code=404, detail="Görsel yok.")
+
+    root = Path(settings.storage_dir).resolve()
+    path = Path(receipt.file_path).resolve()
+    if not path.is_file() or root not in path.parents:
+        logger.warning("Fiş %s için görsel bulunamadı: %s", receipt_id, receipt.file_path)
+        raise HTTPException(status_code=404, detail="Görsel dosyası bulunamadı.")
+
+    return FileResponse(
+        path,
+        media_type=receipt.mime_type or "application/octet-stream",
+        headers={"Cache-Control": "private, max-age=300", "X-Content-Type-Options": "nosniff"},
+    )
+
+
+@router.patch("/api/fis/{receipt_id}")
+async def edit_receipt(
+    receipt_id: int,
+    request: Request,
+    session: AsyncSession = Depends(get_session),
+    user: auth.PanelUser = Depends(auth.require_api_user),
+) -> JSONResponse:
+    person = await _acting_personnel(session, user)
+    receipt = await session.get(Receipt, receipt_id)
+    if receipt is None:
+        raise HTTPException(status_code=404, detail="Fiş bulunamadı.")
+
+    try:
+        changes = await request.json()
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Geçersiz istek gövdesi.") from None
+    if not isinstance(changes, dict):
+        raise HTTPException(status_code=400, detail="Geçersiz istek gövdesi.")
+
+    try:
+        changed, warnings = await svc.apply_edits(session, receipt, person, changes)
+    except svc.EditError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+
+    note = ""
+    if changed and receipt.status == ReceiptStatus.approved:
+        # Onaylı kayıt düzeltildiyse tablodaki satır artık yanlış — hemen tazele.
+        note = await _sync_sheets(session, receipt_id)
+
+    logger.info("Panel düzeltmesi: fiş %s, alanlar %s", receipt_id, list(changed))
+    return JSONResponse(
+        {
+            "ok": True,
+            "changed": list(changed),
+            "warnings": warnings,
+            "note": note,
+            "detail": await api.build_detail(session, receipt_id),
+        },
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+@router.post("/api/fis/{receipt_id}/karar")
+async def decide_receipt(
+    receipt_id: int,
+    request: Request,
+    session: AsyncSession = Depends(get_session),
+    user: auth.PanelUser = Depends(auth.require_api_user),
+) -> JSONResponse:
+    """Onay/ret — Telegram'daki butonlarla birebir aynı sonucu doğurur."""
+    person = await _acting_personnel(session, user)
+    receipt = await session.get(Receipt, receipt_id)
+    if receipt is None:
+        raise HTTPException(status_code=404, detail="Fiş bulunamadı.")
+
+    body = await request.json()
+    action = body.get("action")
+    if action not in {"approve", "reject"}:
+        raise HTTPException(status_code=400, detail="Bilinmeyen karar.")
+
+    if receipt.status != ReceiptStatus.pending_approval:
+        return JSONResponse(
+            {"error": f"Bu fiş onay bekleyen durumda değil ({receipt.status.value})."},
+            status_code=409,
+        )
+
+    expense = await session.scalar(
+        select(ExpenseRecord).where(ExpenseRecord.receipt_id == receipt.id)
+    )
+    if action == "approve" and (expense is None or expense.payment_method is None):
+        return JSONResponse(
+            {"error": "Ödeme şekli seçilmeden onaylanamaz."}, status_code=409
+        )
+
+    if action == "approve":
+        await svc.approve(session, receipt, person)
+        message = "Fişiniz onaylandı. ✅"
+    else:
+        await svc.reject(session, receipt, person)
+        message = "Fişiniz reddedildi. ❌"
+
+    note = await _sync_sheets(session, receipt_id)
+    uploader = await session.get(Personnel, receipt.uploader_id)
+    if uploader:
+        await _notify(uploader.telegram_user_id, message)
+
+    logger.info("Panel kararı: fiş %s -> %s (%s)", receipt_id, action, person.name)
+    return JSONResponse(
+        {"ok": True, "status": receipt.status.value, "note": note},
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+def _escape(text: str) -> str:
+    """Şablona gömülen değerler için asgari HTML kaçışı."""
+    return (
+        text.replace("&", "&amp;")
+        .replace("<", "&lt;")
+        .replace(">", "&gt;")
+        .replace('"', "&quot;")
+    )

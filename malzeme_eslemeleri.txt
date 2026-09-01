@@ -1,0 +1,125 @@
+# Reçete malzemesi -> ürün kartı eşlemeleri
+#
+# Sağ tarafı düzelt, sonra:  python scripts/propose_aliases.py --uygula
+#   AD => ÜRÜN KARTI ADI   -> bu ürüne bağla (takma ad olarak öğrenilir)
+#   AD => YENİ              -> yeni ürün kartı aç
+#   satır başına # koy      -> şimdilik atla
+#
+# Öneriler benzerliğe göre dolduruldu; DOĞRULAMADAN uygulama.
+
+# DOMATES  (6 satırda kullanılıyor)
+#   diğer adaylar: PATATES
+DOMATES => YENİ
+
+# KIRMIZI TOZ BİBER  (6 satırda kullanılıyor)
+#   diğer adaylar: TATLI KIRMIZI TOZ BİBER, KIRMIZI KAPYA BİBER
+KIRMIZI TOZ BİBER => ACI KIRMIZI TOZ BİBER
+
+# KIL BİBER  (5 satırda kullanılıyor)
+#   diğer adaylar: ACI PUL BİBER, TATLI PUL BİBER
+KIL BİBER => TATLI KIL BİBER
+
+# ZEYTİNYAĞ  (5 satırda kullanılıyor)
+ZEYTİNYAĞ => ZEYTİNYAĞI
+
+# ANTAKYA TUZLU YOĞURT  (3 satırda kullanılıyor)
+#   diğer adaylar: KURU YOĞURT, GÜRSÜT SÜZME YOĞURT
+ANTAKYA TUZLU YOĞURT => ANTAKYA TUZLU YOĞURT(TERECİ)
+
+# KIRMIZI TOZ BİER  (2 satırda kullanılıyor)
+#   diğer adaylar: TATLI KIRMIZI TOZ BİBER, KIRMIZI KAPYA BİBER
+KIRMIZI TOZ BİER => ACI KIRMIZI TOZ BİBER
+
+# KUYRUK YAĞ  (2 satırda kullanılıyor)
+#   diğer adaylar: KURU YOĞURT, KURU NANE
+KUYRUK YAĞ => KUYRUK YAĞI
+
+# NAR EKŞİSİ  (2 satırda kullanılıyor)
+#   diğer adaylar: TAZE KİŞNİŞ
+NAR EKŞİSİ => NAR EKŞİSİ %100
+
+# TAZE NANE  (2 satırda kullanılıyor)
+#   diğer adaylar: NANE, TAZE TARHUN
+TAZE NANE => YENİ
+
+# ACI ARNAVUT BIBER  (1 satırda kullanılıyor)
+#   diğer adaylar: ACI PUL BİBER, ACI KIRMIZI TOZ BİBER
+ACI ARNAVUT BIBER => ARNAVUT BİBER
+
+# ANTEP DOMATES SALÇA  (1 satırda kullanılıyor)
+#   diğer adaylar: DOMATES SALKIM
+ANTEP DOMATES SALÇA => ANTEP DOMATES SALÇA(TERECİ)
+
+# ARMOLA PEYNİR  (1 satırda kullanılıyor)
+ARMOLA PEYNİR => ARMOLA PEYNİRİ
+
+# BABY ŞEKER HAVUÇ  (1 satırda kullanılıyor)
+BABY ŞEKER HAVUÇ => ŞEKER HAVUÇ
+
+# BERGAMOT  (1 satırda kullanılıyor)
+BERGAMOT => YENİ
+
+# BİBER SALÇA ORGANİK  (1 satırda kullanılıyor)
+BİBER SALÇA ORGANİK => YENİ
+
+# DERİ PEYNİRİ 2 YILLIK  (1 satırda kullanılıyor)
+#   diğer adaylar: DERİ PEYNİR 4 YILLIK
+DERİ PEYNİRİ 2 YILLIK => DERİ PEYNİR 2 YILLIK
+
+# DERİ PEYNİRİ 4YILLIK  (1 satırda kullanılıyor)
+#   diğer adaylar: DERİ PEYNİR 2 YILLIK
+DERİ PEYNİRİ 4YILLIK => DERİ PEYNİR 4 YILLIK
+
+# EZİNE PEYNİR  (1 satırda kullanılıyor)
+#   diğer adaylar: DERİ PEYNİR 4 YILLIK, DERİ PEYNİR 2 YILLIK
+EZİNE PEYNİR => YENİ
+
+# HAVUC  (1 satırda kullanılıyor)
+#   diğer adaylar: KAVUN
+HAVUC => YENİ
+
+# KURU DOMATES  (1 satırda kullanılıyor)
+#   diğer adaylar: KURU SOĞAN, KURU NOHUT
+KURU DOMATES => YENİ
+
+# KURUTULMUS DOMATES  (1 satırda kullanılıyor)
+KURUTULMUS DOMATES => YENİ
+
+# KURUTULMUS YOĞURT  (1 satırda kullanılıyor)
+#   diğer adaylar: GÜRSÜT SÜZME YOĞURT, SÜZME YOĞURT
+KURUTULMUS YOĞURT => KURU YOĞURT
+
+# KUZU KARSK  (1 satırda kullanılıyor)
+#   diğer adaylar: KUZU KABURGA, KUZU KOKOREÇ
+KUZU KARSK => KUZU KARSKİ
+
+# LİMON KABUĞU  (1 satırda kullanılıyor)
+#   diğer adaylar: EL SABUNU
+LİMON KABUĞU => YENİ
+
+# NOHUT  (1 satırda kullanılıyor)
+NOHUT => YENİ
+
+# SALAMURA TUZU  (1 satırda kullanılıyor)
+SALAMURA TUZU => SALAMURA TUZ
+
+# SARIMSAK TOZU  (1 satırda kullanılıyor)
+#   diğer adaylar: SARIMSAK, SALAMURA TUZ
+SARIMSAK TOZU => SARIMSAK TOZ
+
+# TARHANA CİPS  (1 satırda kullanılıyor)
+#   diğer adaylar: TATLI TARHANA
+TARHANA CİPS => TARHANA CİPSİ
+
+# VİŞNE  (1 satırda kullanılıyor)
+VİŞNE => YENİ
+
+# YAĞLI ZAHTER  (1 satırda kullanılıyor)
+YAĞLI ZAHTER => YAĞA BASILMIŞ ZAHTER
+
+# ZEYTİNYAG  (1 satırda kullanılıyor)
+ZEYTİNYAG => ZEYTİNYAĞI
+
+# bilinmeyen zeytinyagi  (1 satırda kullanılıyor)
+#   diğer adaylar: YEŞİL KIRMA ZEYTİN
+bilinmeyen zeytinyagi => YENİ

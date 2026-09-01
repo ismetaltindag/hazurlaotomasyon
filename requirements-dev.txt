@@ -1,0 +1,12 @@
+# Yalnızca geliştirme ve test. Üretim imajına GİRMEZ (bkz. requirements.txt).
+#
+#   pip install -r requirements.txt -r requirements-dev.txt
+
+pytest==8.3.4
+pytest-asyncio==0.25.0
+
+# Panel arayüz kontrolü (scripts/shot_panel.py). Uygulamanın çalışması için
+# gerekmez; sunucu testlerinin göremediği tarayıcı hatalarını yakalar —
+# JSON doğru gider, JS onu render ederken patlar ve ekranda boş kutu kalır.
+# Kurulumdan sonra bir kez:  python -m playwright install chromium
+playwright==1.62.0

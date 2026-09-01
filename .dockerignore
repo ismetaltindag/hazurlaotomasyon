@@ -1,0 +1,34 @@
+# Sırlar imaja GİRMEZ. İki işletme aynı imajı paylaşıyor; içine gömülmüş bir
+# .env, HAZ'ın bot token'ını Pietra konteynerine de taşırdı.
+#
+# `*.env` YETMEZ: Docker ignore desenleri dizin ayracını geçmiyor (filepath
+# .Match), yani `*.env` yalnızca kökteki dosyaları eler ve `deploy/haz.env`
+# gerçek bot token'ıyla imaja girerdi. Alt dizin ayrıca yazılmak zorunda.
+.env
+*.env
+deploy/*.env
+!.env.example
+!deploy/*.env.example
+google-credentials.json
+*-credentials.json
+service-account*.json
+
+# Lokal veri ve çıktılar
+data/
+*.db
+*.db.bak
+storage/
+*.log
+run_package/
+scripts/_shots/
+
+# Geliştirme artıkları
+.git/
+.gitignore
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.idea/
+.vscode/

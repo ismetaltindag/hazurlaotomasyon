@@ -1,0 +1,95 @@
+# İki işletme, tek sunucu, tek kod imajı.
+#
+# Mimari kararı (2026-08-20/21, uygulandı 2026-08-30): multi-tenant refactor
+# DEĞİL, **ayrı kurulum**. Her işletme kendi konteyneri, kendi veritabanı ve
+# kendi Telegram botuyla çalışıyor; paylaşılan tek şey kod imajı ve Postgres
+# sunucusu.
+#
+# Neden böyle: multi-tenant için ~10 tabloya `business_id` ve 14 servis
+# modülündeki her sorguya filtre eklemek gerekirdi. Asıl risk kod miktarı
+# değil — bir sorguda filtre unutulursa iki işletmenin verisi **sessizce**
+# karışır ve 346 testin hiçbiri bunu yakalamaz, çünkü hepsi tek işletme
+# varsayıyor. Ayrı kurulumda bu hata yapı gereği imkânsız.
+#
+# Bedeli bilinçli: birleşik görünüm yok. "İki işletmede toplam ne harcadım"
+# panelde cevaplanmaz; şemalar birebir aynı kaldığı için sonradan bir okuma
+# scripti (UNION ALL) yazılabilir, şema göçü gerekmez.
+#
+#   docker compose up -d --build
+#   docker compose logs -f app_haz
+#
+services:
+  db:
+    image: postgres:16-alpine
+    # 2 GB RAM'de varsayılanlar yeterli (shared_buffers 128 MB). Bağlantı
+    # sayısını kısıyoruz: iki uygulama toplam ~10 bağlantı açıyor, varsayılan
+    # 100 bağlantı için ayrılan bellek bu makinede israf.
+    command: >
+      postgres -c max_connections=40 -c shared_buffers=96MB
+    environment:
+      POSTGRES_USER: haz
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD gerekli}
+      # İlk veritabanı; ikincisi init script'i ile açılıyor.
+      POSTGRES_DB: haz_expense
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      # Yalnızca **ilk** açılışta çalışır (pgdata boşken). Sonradan veritabanı
+      # eklemek için elle: docker compose exec db createdb -U haz <ad>
+      - ./deploy/init-databases.sql:/docker-entrypoint-initdb.d/10-databases.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U haz"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+    # Port DIŞARIYA açılmıyor: veritabanına yalnızca compose ağından erişilir.
+
+  app_haz:
+    build: .
+    # İki servis aynı imajı paylaşıyor. Ad verilmezse compose her servis için
+    # ayrı bir imaj kaydı tutuyor; 1 vCPU'lu sunucuda ikinci build boşa giden
+    # birkaç dakika demek. Ad sabitlenince ikinci servis hazır imajı kullanıyor.
+    image: haz-expense-agent:latest
+    env_file: deploy/haz.env
+    volumes:
+      # Fiş görüntüleri işletme başına AYRI kök. `/panel/fis/{id}/gorsel`
+      # storage kökünü doğruluyor, yani çapraz erişim yapı gereği imkânsız.
+      - ./data/haz/storage:/app/storage
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: unless-stopped
+
+  app_pietra:
+    # `build:` burada da duruyor: yalnızca `image:` bırakmak compose'u imajı
+    # registry'den çekmeye zorluyor ve yerel imaj bulunamıyor. İkisi birlikte
+    # olduğunda tek build yapılıp aynı etiket paylaşılıyor (ikinci geçiş
+    # katman önbelleğinden, saniyeler).
+    build: .
+    image: haz-expense-agent:latest
+    env_file: deploy/pietra.env
+    volumes:
+      - ./data/pietra/storage:/app/storage
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: unless-stopped
+
+  caddy:
+    image: caddy:2-alpine
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data      # TLS sertifikaları — silinirse Let's Encrypt limiti
+      - caddy_config:/config
+    depends_on:
+      - app_haz
+      - app_pietra
+    restart: unless-stopped
+
+volumes:
+  pgdata:
+  caddy_data:
+  caddy_config:

@@ -1,0 +1,20 @@
+# Her işletme kendi alt alan adında. Caddy TLS'i otomatik alıyor.
+#
+# ÖNEMLİ: her iki alt alan adının A kaydı bu sunucuya bakmalı, yoksa Caddy
+# sertifika alamaz. Ayrıca BotFather'da her bot için ayrı /setdomain:
+#   HAZ botu    -> haz.ALAN-ADINIZ
+#   Pietra botu -> pietra.ALAN-ADINIZ
+# Bu adım atlanırsa Telegram Login Widget çalışmaz (panele girilemez).
+
+{
+	# Sertifika uyarıları buraya gelir.
+	email SIZIN@EPOSTANIZ
+}
+
+haz.ALAN-ADINIZ {
+	reverse_proxy app_haz:8000
+}
+
+pietra.ALAN-ADINIZ {
+	reverse_proxy app_pietra:8000
+}

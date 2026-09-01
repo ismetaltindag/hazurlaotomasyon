@@ -1,0 +1,39 @@
+# Yalnızca ÇALIŞMA bağımlılıkları — imaja giren liste bu.
+#
+# Test ve arayüz kontrolü araçları `requirements-dev.txt`e taşındı. Sebebi
+# ölçülebilir: `playwright` paketi tek başına ~50 MB ve `python -m playwright
+# install chromium` çağrılırsa ~500 MB daha indiriyor. 2 GB RAM / 40 GB diskli
+# bir sunucuda üretim imajının içinde tarayıcı otomasyonu taşımak, hiç
+# kullanılmayacak bir yükü her deploy'da ödemek olurdu.
+#
+# Geliştirme kurulumu:  pip install -r requirements.txt -r requirements-dev.txt
+
+# --- Web / bot ---
+fastapi==0.115.6
+uvicorn[standard]==0.34.0
+python-telegram-bot[webhooks]==21.9
+
+# --- AI / vision ---
+anthropic==0.42.0
+
+# --- DB ---
+sqlalchemy[asyncio]==2.0.36
+asyncpg==0.30.0
+alembic==1.14.0
+# Lokal geliştirme SQLite üzerinde koşuyor (prod Postgres). Sürücü imajda da
+# duruyor: testlerin ve tek dosyalık kurulumların ihtiyacı var, boyutu ~1 MB.
+aiosqlite==0.22.1
+
+# --- Config / util ---
+pydantic==2.10.4
+pydantic-settings==2.7.0
+
+# --- Görüntü işleme (kalite kontrol + perceptual hash) ---
+Pillow==11.0.0
+ImageHash==4.3.1
+
+# --- Rapor / export ---
+openpyxl==3.1.5
+pypdf==5.1.0  # muhasebe paketi: e-fatura PDF'lerini birleştirme
+tzdata==2024.2  # Windows'ta zoneinfo için IANA tz veritabanı
+gspread==6.1.4  # Google Sheets canlı senkron

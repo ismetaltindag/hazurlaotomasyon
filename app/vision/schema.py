@@ -1,0 +1,127 @@
+"""AI çıktı sözleşmesi — PRD §11.
+
+Claude'a `output_config.format` ile JSON Schema olarak verilir; model
+çıktıyı buna uymaya zorlanır. Structured output kısıtları (minimum/maxLength
+vb. desteklenmez) burada bilinçli olarak kullanılmadı — sayısal/aralık
+kontrolleri uygulama katmanında (services/money.py) yapılır.
+"""
+from __future__ import annotations
+
+from app.vision.base import ExtractionProfile
+
+# JSON Schema (Anthropic output_config.format için)
+EXTRACTION_JSON_SCHEMA: dict = {
+    "type": "object",
+    "additionalProperties": False,
+    "properties": {
+        "is_supported_document": {"type": "boolean"},
+        "document_type": {
+            "type": "string",
+            "enum": ["receipt", "invoice", "undocumented", "unsupported"],
+        },
+        "readability": {
+            "type": "string",
+            "enum": ["good", "fair", "poor", "unreadable"],
+        },
+        "supplier_name": {"type": ["string", "null"]},
+        "tax_number": {"type": ["string", "null"]},
+        "document_number": {"type": ["string", "null"]},
+        # Tarih: modelden ISO (YYYY-MM-DD) istiyoruz ama ham metni de alıyoruz
+        "document_date": {"type": ["string", "null"]},
+        "currency": {"type": ["string", "null"]},
+        # Para: modelin okuduğu HAM string (ör. "2.840,50"). Normalizasyonu biz yaparız.
+        "subtotal_raw": {"type": ["string", "null"]},
+        "vat_total_raw": {"type": ["string", "null"]},
+        "grand_total_raw": {"type": ["string", "null"]},
+        "payment_method": {
+            "anyOf": [
+                {
+                    "type": "string",
+                    "enum": [
+                        "cash",
+                        "business_card",
+                        "personal_card",
+                        "bank_transfer",
+                        "credit",
+                        "unpaid",
+                        "other",
+                    ],
+                },
+                {"type": "null"},
+            ]
+        },
+        "suggested_category": {"type": ["string", "null"]},
+        "line_items": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "additionalProperties": False,
+                "properties": {
+                    "name": {"type": "string"},
+                    "quantity": {"type": ["string", "null"]},
+                    "amount_raw": {"type": ["string", "null"]},
+                },
+                "required": ["name"],
+            },
+        },
+        "field_confidence": {
+            "type": "object",
+            "additionalProperties": False,
+            "properties": {
+                "supplier_name": {"type": "number"},
+                "document_date": {"type": "number"},
+                "grand_total": {"type": "number"},
+                "vat_total": {"type": "number"},
+                "document_number": {"type": "number"},
+            },
+            "required": [
+                "supplier_name",
+                "document_date",
+                "grand_total",
+                "vat_total",
+                "document_number",
+            ],
+        },
+        "warnings": {"type": "array", "items": {"type": "string"}},
+        "raw_text_summary": {"type": ["string", "null"]},
+    },
+    "required": [
+        "is_supported_document",
+        "document_type",
+        "readability",
+        "supplier_name",
+        "document_date",
+        "grand_total_raw",
+        "field_confidence",
+        "warnings",
+    ],
+}
+
+# Kategori kodları promptta modele verilir (services tarafında enums'tan üretilir).
+SYSTEM_PROMPT = """\
+Sen bir Türk gider belgesi (fiş/fatura) okuma asistanısın. Sana gönderilen \
+görüntü veya PDF'ten alanları çıkar ve SADECE verilen JSON şemasına uygun çıktı ver.
+
+Kurallar:
+- Para tutarlarını OKUDUĞUN HAM haliyle döndür (ör. "2.840,50 TL" -> "2.840,50"). \
+Sayıya çevirme; normalizasyonu sistem yapacak.
+- Tarihi mümkünse ISO formatında (YYYY-MM-DD) döndür; emin değilsen belgedeki ham \
+haliyle ver.
+- Belge numarası için "FİŞ NO / FIS NO / BELGE NO / FATURA NO / Z NO / ETTN / ÖKC \
+FİŞ NO" varyasyonlarını dikkate al.
+- Her kritik alan için 0.0–1.0 arası bir güven puanı ver (field_confidence).
+- Belge okunamıyorsa, bir gider belgesi değilse, birden fazla belge varsa ya da \
+bulanık/kadraj dışıysa: readability ve warnings alanlarında bunu açıkça belirt, \
+is_supported_document=false yap.
+- Bir alanı okuyamıyorsan null döndür; uydurma.
+- Fişteki ürün/malzeme satırlarını line_items dizisine çıkar: her satır için \
+name (ürün adı), quantity (miktar, ör. "3,00 kg" ya da "2 ST"), amount_raw \
+(satır tutarı, ham haliyle). Ürün satırı okunamıyorsa boş dizi döndür.
+"""
+
+EXPENSE_PROFILE = ExtractionProfile(
+    name="expense",
+    json_schema=EXTRACTION_JSON_SCHEMA,
+    system_prompt=SYSTEM_PROMPT,
+    critical_fields=("grand_total", "document_date", "supplier_name"),
+)

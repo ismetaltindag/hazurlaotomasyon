@@ -1,0 +1,62 @@
+<!DOCTYPE html>
+<html lang="tr" data-theme="">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<title>{{BUSINESS}} · Panel girişi</title>
+<link rel="stylesheet" href="/panel/static/panel.css">
+</head>
+<body class="login-page">
+<div class="viz-root">
+  <main class="login-card card">
+    <div class="brand">
+      <span class="brand-mark" aria-hidden="true"></span>
+      <span class="brand-name">{{BUSINESS}}</span>
+      <span class="brand-sub">İşletme Paneli</span>
+    </div>
+
+    <p class="login-lead">
+      Panele yalnızca <strong>yönetici</strong> ve <strong>işletme sahibi</strong>
+      girebilir. Yetki, botta tanımlı Telegram hesabınız üzerinden okunur.
+    </p>
+
+    <p class="login-error" role="alert">{{ERROR}}</p>
+
+    <div class="login-widget" {{WIDGET_HIDDEN}}>
+      <script async src="https://telegram.org/js/telegram-widget.js?22"
+              data-telegram-login="{{BOT_USERNAME}}"
+              data-size="large"
+              data-auth-url="{{AUTH_URL}}"
+              data-radius="8"></script>
+      <noscript>
+        <p class="login-note">Telegram ile giriş için JavaScript gerekiyor.</p>
+      </noscript>
+    </div>
+
+    <p class="login-note" {{WIDGET_MISSING_HIDDEN}}>
+      Telegram girişi henüz yapılandırılmamış. <code>.env</code> içinde
+      <code>TELEGRAM_BOT_USERNAME</code> ve <code>PANEL_BASE_URL</code> doldurulmalı,
+      ardından BotFather'da <code>/setdomain</code> ile alan adı bota tanıtılmalı.
+    </p>
+
+    <div class="login-dev" {{DEV_HIDDEN}}>
+      <hr class="hairline">
+      <p class="login-note">
+        <strong>Geliştirme girişi açık.</strong> Bu yol yalnızca lokal çalışma için;
+        yayına almadan önce <code>PANEL_DEV_PASSWORD</code> boşaltılmalı.
+      </p>
+      <form id="dev-form" autocomplete="off">
+        <label class="dev-label" for="dev-password">Geliştirme şifresi</label>
+        <div class="dev-row">
+          <input class="dev-input" id="dev-password" type="password" required>
+          <button class="primary-btn" type="submit">Gir</button>
+        </div>
+        <p class="login-error" id="dev-error" role="alert"></p>
+      </form>
+    </div>
+  </main>
+</div>
+<script src="/panel/static/login.js"></script>
+</body>
+</html>

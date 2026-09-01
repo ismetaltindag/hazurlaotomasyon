@@ -1,0 +1,44 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+*.egg-info/
+.pytest_cache/
+
+# Env / secrets
+.env
+*.env
+!.env.example
+!deploy/*.env.example
+
+# İşletme başına veri kökleri (fiş görüntüleri — KVKK)
+data/
+
+# Google servis hesabı anahtarı — tabloya tam yazma yetkisi verir
+google-credentials.json
+*-credentials.json
+service-account*.json
+
+# Depolama (fiş görüntüleri — KVKK: repoya girmez)
+storage/
+!storage/.gitkeep
+
+# Panel ekran görüntüleri — içlerinde gerçek fiş görüntüsü ve tutar var
+scripts/_shots/
+
+# Muhasebe paketi çıktısı — gerçek belge görüntüleri ve tutarlar (KVKK)
+run_package/
+
+# Lokal SQLite veritabanı (gerçek gider kayıtları) ve migration yedekleri
+*.db
+*.db.bak
+
+# Loglar — PTB her isteği URL'de bot token'ıyla logluyor
+*.log
+
+# IDE / OS
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
