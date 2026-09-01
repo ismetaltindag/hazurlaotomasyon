@@ -35,6 +35,9 @@
     <button type="button" class="tab" data-tab="products">Ürünler</button>
     <button type="button" class="tab" data-tab="recipes">Reçeteler</button>
     <button type="button" class="tab" data-tab="incomes">Gelirler</button>
+    <!-- Personel sekmesi yalnızca işletme sahibine görünür; JS sunucudan
+         gelen 403'e göre gizliyor. Yetkiyi tarayıcıya sormuyoruz. -->
+    <button type="button" class="tab" data-tab="staff" hidden>Personel</button>
     <button type="button" class="tab" disabled title="Ödeme defteri eklendikten sonra">Cari</button>
   </nav>
 
@@ -258,6 +261,44 @@
       <div class="card-body table-scroll" data-slot="table"></div>
     </section>
 
+    <!-- GİB'den indirilen e-fatura ZIP'i. Her PDF normal fiş akışından
+         geçiyor: mükerrer kontrolü -> Claude okuma -> onay kuyruğu. Excel'den
+         kayıt üretmenin aksine belge saklanıyor ve satır kalemleri çıkıyor
+         (ürün fiyatı ve reçete maliyeti besleniyor).
+
+         Ödeme şekli baştan soruluyor: e-faturada yazmadığı için model onu
+         okuyamıyor ve kayıt "bilgi bekliyor"da kalıyor; 85 faturayı tek tek
+         açmak bu ekranı kullanılamaz yapardı.
+
+         İş arka planda sürüyor ve yarıda kesilirse aynı ZIP tekrar
+         yüklenebilir — işlenmiş dosyalar hash'ten atlanır. -->
+    <section class="card" data-card="invoice-import">
+      <div class="card-head">
+        <h2 class="card-title">e-Fatura ZIP ile toplu ekle</h2>
+        <p class="card-note">
+          GİB'den indirdiğiniz <code>GelenFatura_Pdf_*.zip</code> dosyası.
+          Her fatura okunur, belgesi saklanır, onay kuyruğuna düşer.
+        </p>
+      </div>
+      <div class="card-body">
+        <div class="cleanup-controls">
+          <input type="file" id="invoice-file" accept=".zip" class="curation-input file">
+          <label class="cleanup-label" for="invoice-payment">Ödeme şekli</label>
+          <select id="invoice-payment" class="curation-select narrow">
+            <option value="">seçilmedi (bilgi bekler)</option>
+            <option value="credit" selected>Veresiye</option>
+            <option value="bank_transfer">Havale/EFT</option>
+            <option value="business_card">İşletme kartı</option>
+            <option value="cash">Nakit</option>
+          </select>
+          <button type="button" id="invoice-start" class="primary-btn small">Başlat</button>
+        </div>
+        <p class="cleanup-summary" data-slot="summary"></p>
+        <div class="import-bar" data-slot="bar" hidden><span></span></div>
+        <div class="table-scroll" data-slot="table"></div>
+      </div>
+    </section>
+
     <!-- Kategorisiz kayıtlar TEDARİKÇİYE GÖRE gruplu: 15 kayıt 9 tedarikçiye
          düşüyor, yani 15 değil 9 karar. "Sonraki fişlere de uygula" işaretiyle
          seçim tedarikçinin varsayılanı olur ve gelecek fişler kendiliğinden
@@ -460,6 +501,43 @@
     </section>
 
   </div><!-- /Gelirler -->
+
+  <div class="tab-panel" data-tab-panel="staff" hidden>
+
+    <!-- Telegram NUMARASI ile ekleniyor, kullanıcı adıyla değil: Bot API'si
+         kullanıcı adından kimliğe güvenilir çeviri vermiyor ve kullanıcı adı
+         değiştirilebilir, numara değişmez. Kişi bota /start yazınca bot ona
+         numarasını söylüyor. -->
+    <section class="card" data-card="staff-add">
+      <div class="card-head">
+        <h2 class="card-title">Kişi ekle</h2>
+        <p class="card-note">
+          Eklemek istediğiniz kişi önce bota <code>/start</code> yazsın; bot ona
+          <strong>Telegram numarasını</strong> söyler. O numarayı buraya girin.
+        </p>
+      </div>
+      <div class="card-body">
+        <div class="cleanup-controls">
+          <input type="text" id="staff-id" class="curation-input" placeholder="Telegram numarası" inputmode="numeric">
+          <input type="text" id="staff-name" class="curation-input file" placeholder="İsim (ör. Derya)">
+          <select id="staff-role" class="curation-select narrow"></select>
+          <button type="button" id="staff-save" class="primary-btn small">Ekle</button>
+        </div>
+        <p class="cleanup-summary" data-slot="summary"></p>
+        <div data-slot="roles"></div>
+      </div>
+    </section>
+
+    <section class="card" data-card="staff-list">
+      <div class="card-head">
+        <h2 class="card-title">Personel</h2>
+        <p class="card-note" data-slot="note"></p>
+      </div>
+      <div class="card-body" data-slot="list"></div>
+      <p class="card-note" data-slot="status"></p>
+    </section>
+
+  </div><!-- /Personel -->
 
   </main>
 

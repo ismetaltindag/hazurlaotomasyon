@@ -10,6 +10,12 @@ class Role(str, enum.Enum):
     staff = "staff"        # Personel
 
 
+# Panele girebilen roller. **Tek tanım**: `web/auth` ve `services/staff` bunu
+# import ediyor. İki yerde iki küme, panelde "yönetici" görünen birinin giriş
+# yapamaması gibi sessiz bir tutarsızlık üretirdi.
+PANEL_ROLES: frozenset[Role] = frozenset({Role.admin, Role.manager})
+
+
 class ReceiptStatus(str, enum.Enum):
     received = "received"                        # Belge alındı
     quality_check_failed = "quality_check_failed"  # Görüntü kalitesi yetersiz

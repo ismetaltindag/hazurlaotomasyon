@@ -24,6 +24,7 @@ const state = {
   cleanup: null,        // Arşivle ve temizle (admin)
   curation: null,       // Düzeltme kuyruğu (kategori + malzeme)
   recipeImport: null,   // Excel içe aktarma durumu
+  staff: null,          // Personel listesi (yalnızca admin)
   // Özet'ten inilen kova: {key, label, ids}. Boşsa kuyruk tam görünür.
   inboxFilter: null,
   // Dönem düğmeleri sunucunun listesiyle bir kez hizalanır.
@@ -41,7 +42,7 @@ const state = {
 // Dönem seçicisi bu sekmelerde anlamsız: sayıları mutlak ya da dönemden
 // bağımsız. Filtre çubuğunu göstermek "bu sayı seçili döneme ait" yanılgısı
 // üretirdi.
-const PERIODLESS_TABS = ['dashboard'];
+const PERIODLESS_TABS = ['dashboard', 'staff'];
 
 // Sekme -> (endpoint, state alanı). Yeni modül eklemek buraya bir satır.
 const TABS = {
@@ -51,6 +52,7 @@ const TABS = {
   products: { url: '/panel/api/urunler', key: 'products' },
   recipes: { url: '/panel/api/receteler', key: 'recipes' },
   incomes: { url: '/panel/api/gelirler', key: 'incomes' },
+  staff: { url: '/panel/api/personel', key: 'staff', periodless: true },
 };
 
 /* --------------------------------------------------------------------- */
@@ -1691,6 +1693,389 @@ async function saveManualPrice(productId, price, vatIncluded, vatPercent) {
 }
 
 /* --------------------------------------------------------------------- */
+/* Personel yönetimi (yalnızca işletme sahibi)                            */
+/* --------------------------------------------------------------------- */
+
+/* Sekmenin görünürlüğünü SUNUCU belirliyor: yetkisiz kullanıcıda endpoint
+   403 döner ve sekme hidden kalır. Rolü tarayıcıya sormak, yetkiyi
+   tarayıcıya emanet etmek olurdu. */
+async function loadStaff() {
+  const tab = document.querySelector('.tab[data-tab="staff"]');
+  try {
+    const response = await fetch('/panel/api/personel', {
+      headers: { Accept: 'application/json' },
+    });
+    if (response.status === 403) {
+      if (tab) tab.hidden = true;
+      return;
+    }
+    if (response.status === 401) {
+      window.location.href = '/panel/giris';
+      return;
+    }
+    if (!response.ok) throw new Error('HTTP ' + response.status);
+    state.staff = await response.json();
+    if (tab) tab.hidden = false;
+    renderStaff(state.staff);
+  } catch (error) {
+    if (tab) tab.hidden = true;
+  }
+}
+
+function staffSlot(card, slot) {
+  return document.querySelector('[data-card="' + card + '"] [data-slot="' + slot + '"]');
+}
+
+function renderStaff(data) {
+  /* Rol seçici sunucudan gelen listeden kuruluyor; arayüz kendi rol listesini
+     uydurmuyor. Rol eklenirse tek yerden gelir. */
+  const select = document.getElementById('staff-role');
+  if (select && !select.options.length) {
+    data.roles.forEach((role) => {
+      const option = h('option', null, role.label);
+      option.value = role.value;
+      if (role.value === 'staff') option.selected = true;
+      select.appendChild(option);
+    });
+  }
+
+  /* Hangi rolün ne yapabildiği ekranda yazıyor: "yönetici" ile "personel"
+     arasındaki farkı tahmin ettirmek, yanlış yetki vermenin en kolay yolu. */
+  const roles = staffSlot('staff-add', 'roles');
+  clear(roles);
+  const kv = h('div', 'kv-list');
+  data.roles.forEach((role) => {
+    const line = h('div', 'kv-row');
+    line.appendChild(h('span', 'kv-label', role.label));
+    line.appendChild(
+      h('span', 'kv-value staff-help',
+        role.help + (role.can_login ? '' : ' · panele giremez'))
+    );
+    kv.appendChild(line);
+  });
+  roles.appendChild(kv);
+
+  const active = data.people.filter((p) => p.is_active);
+  staffSlot('staff-list', 'note').textContent =
+    active.length + ' etkin kişi · ' +
+    active.filter((p) => p.can_login).length + ' panele girebiliyor';
+
+  const list = cardSlot('staff-list', 'list');
+  clear(list);
+
+  data.people.forEach((person) => {
+    const row = h('div', 'curation-row' + (person.is_active ? '' : ' is-muted'));
+
+    const info = h('div', 'curation-info');
+    const title = person.name + (person.is_self ? ' (siz)' : '');
+    info.appendChild(h('span', 'curation-name', title));
+    let meta = 'no ' + person.telegram_user_id + ' · ' + person.role_label;
+    if (!person.is_active) meta += ' · PASİF';
+    else if (!person.can_login) meta += ' · yalnızca Telegram';
+    if (person.receipts) meta += ' · ' + person.receipts + ' fiş yükledi';
+    info.appendChild(h('span', 'curation-meta', meta));
+    row.appendChild(info);
+
+    const roleSelect = h('select', 'curation-select narrow');
+    data.roles.forEach((role) => {
+      const option = h('option', null, role.label);
+      option.value = role.value;
+      if (role.value === person.role) option.selected = true;
+      roleSelect.appendChild(option);
+    });
+    roleSelect.addEventListener('change', () =>
+      updateStaff(person.id, { role: roleSelect.value })
+    );
+    row.appendChild(roleSelect);
+
+    const toggle = h(
+      'button',
+      person.is_active ? 'ghost-btn small' : 'primary-btn small',
+      person.is_active ? 'Pasifleştir' : 'Etkinleştir'
+    );
+    toggle.type = 'button';
+    toggle.addEventListener('click', () =>
+      updateStaff(person.id, { is_active: !person.is_active })
+    );
+    row.appendChild(toggle);
+
+    list.appendChild(row);
+  });
+}
+
+async function addStaff() {
+  const id = document.getElementById('staff-id');
+  const name = document.getElementById('staff-name');
+  const role = document.getElementById('staff-role');
+  const button = document.getElementById('staff-save');
+  const summary = staffSlot('staff-add', 'summary');
+
+  button.disabled = true;
+  summary.className = 'cleanup-summary';
+  summary.textContent = 'Ekleniyor…';
+  try {
+    const response = await fetch('/panel/api/personel', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+      body: JSON.stringify({
+        telegram_user_id: id.value,
+        name: name.value,
+        role: role.value,
+      }),
+    });
+    const payload = await response.json();
+    if (!response.ok) {
+      summary.className = 'cleanup-summary is-error';
+      summary.textContent = payload.error || payload.detail || 'Eklenemedi.';
+      return;
+    }
+    summary.className = 'cleanup-summary is-done';
+    summary.textContent = payload.message;
+    id.value = '';
+    name.value = '';
+    await loadStaff();
+  } catch (error) {
+    summary.className = 'cleanup-summary is-error';
+    summary.textContent = 'Eklenemedi: ' + error.message;
+  } finally {
+    button.disabled = false;
+  }
+}
+
+async function updateStaff(personnelId, changes) {
+  const status = staffSlot('staff-list', 'status');
+  try {
+    const response = await fetch('/panel/api/personel/' + personnelId, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+      body: JSON.stringify(changes),
+    });
+    const payload = await response.json();
+    if (!response.ok) {
+      /* Son admin koruması buraya düşüyor: sunucu sebebi yazıyor ve liste
+         eski hâline dönüyor, böylece ekranda olmayan bir değişiklik
+         görünmüyor. */
+      status.className = 'card-note is-error';
+      status.textContent = payload.error || payload.detail || 'Güncellenemedi.';
+      await loadStaff();
+      return;
+    }
+    status.className = 'card-note is-done';
+    status.textContent = payload.message;
+    await loadStaff();
+  } catch (error) {
+    status.className = 'card-note is-error';
+    status.textContent = 'Güncellenemedi: ' + error.message;
+    await loadStaff();
+  }
+}
+
+function initStaff() {
+  const button = document.getElementById('staff-save');
+  if (button) button.addEventListener('click', addStaff);
+  /* Açılışta bir kez: sekmenin görünüp görünmeyeceğini belirliyor. */
+  loadStaff();
+}
+
+/* --------------------------------------------------------------------- */
+/* e-Fatura ZIP ile toplu ekleme                                          */
+/* --------------------------------------------------------------------- */
+
+/* İş sunucuda arka planda sürüyor; burada yalnızca durumu soruyoruz.
+   Sayfa kapanıp açılsa bile süren iş bulunur ve izlemeye devam edilir —
+   10 dakikalık bir işi tarayıcı sekmesine bağlamak, sekmeyi kapatanın
+   "ne oldu" diye soracağı bir boşluk bırakırdı. */
+let invoicePollTimer = null;
+
+function invoiceSlot(name) {
+  return document.querySelector('[data-card="invoice-import"] [data-slot="' + name + '"]');
+}
+
+async function startInvoiceImport() {
+  const input = document.getElementById('invoice-file');
+  const payment = document.getElementById('invoice-payment');
+  const button = document.getElementById('invoice-start');
+  const summary = invoiceSlot('summary');
+
+  if (!input.files || !input.files.length) {
+    summary.className = 'cleanup-summary is-error';
+    summary.textContent = 'Önce bir .zip dosyası seçin.';
+    return;
+  }
+
+  button.disabled = true;
+  summary.className = 'cleanup-summary';
+  summary.textContent = 'ZIP açılıyor…';
+
+  const body = new FormData();
+  body.append('dosya', input.files[0]);
+  body.append('odeme', payment.value);
+
+  try {
+    const response = await fetch('/panel/api/fatura-ice-aktar', {
+      method: 'POST',
+      headers: { Accept: 'application/json' },
+      body: body,
+    });
+    const payload = await response.json();
+    if (!response.ok) {
+      summary.className = 'cleanup-summary is-error';
+      summary.textContent = payload.error || payload.detail || 'Başlatılamadı.';
+      button.disabled = false;
+      return;
+    }
+    renderInvoiceJob(payload.job);
+    pollInvoiceJob(payload.job.id);
+  } catch (error) {
+    summary.className = 'cleanup-summary is-error';
+    summary.textContent = 'Başlatılamadı: ' + error.message;
+    button.disabled = false;
+  }
+}
+
+function pollInvoiceJob(jobId) {
+  if (invoicePollTimer) clearTimeout(invoicePollTimer);
+  const tick = async () => {
+    try {
+      const url = '/panel/api/fatura-ice-aktar' + (jobId ? '?is_id=' + encodeURIComponent(jobId) : '');
+      const response = await fetch(url, { headers: { Accept: 'application/json' } });
+      if (!response.ok) return;
+      const payload = await response.json();
+      if (!payload.job) return;
+      renderInvoiceJob(payload.job);
+      if (!payload.job.finished) {
+        /* 3 saniye: her fatura ~5-10 saniye sürüyor, daha sık sormak
+           sunucuyu boşuna meşgul eder. */
+        invoicePollTimer = setTimeout(tick, 3000);
+      } else {
+        document.getElementById('invoice-start').disabled = false;
+        /* Bitince kuyruk ve toplamlar tazelenir: eklenen faturalar onay
+           bekliyor ve Özet'teki sayaçlara girmesi gerekiyor. */
+        await refreshAll();
+      }
+    } catch (error) {
+      /* Ağ hatası izlemeyi bitirmez; iş sunucuda sürüyor. */
+      invoicePollTimer = setTimeout(tick, 5000);
+    }
+  };
+  tick();
+}
+
+function renderInvoiceJob(job) {
+  const summary = invoiceSlot('summary');
+  const bar = invoiceSlot('bar');
+  const table = invoiceSlot('table');
+
+  bar.hidden = false;
+  bar.firstElementChild.style.width = job.percent + '%';
+
+  const parts = [job.done + '/' + job.total + ' belge (%' + job.percent + ')'];
+  if (job.added) parts.push(job.added + ' eklendi');
+  if (job.duplicates) parts.push(job.duplicates + ' mükerrer');
+  if (job.skipped) parts.push(job.skipped + ' atlandı');
+  if (job.failed) parts.push(job.failed + ' hata');
+  if (!job.finished && job.current) parts.push('okunuyor: ' + job.current);
+
+  summary.className = 'cleanup-summary' + (job.finished ? ' is-done' : '');
+  summary.textContent =
+    (job.finished ? 'Bitti · ' : 'Sürüyor · ') + parts.join(' · ');
+  if (job.error) {
+    summary.className = 'cleanup-summary is-error';
+    summary.textContent = 'Durdu: ' + job.error;
+  }
+
+  clear(table);
+  if (job.results.length) {
+    /* Sonuçlar ters sırada: en son işlenen üstte, ilerlemeyi izlerken
+       kaymayan bir liste okumak zor. */
+    const rows = job.results.slice().reverse();
+    table.appendChild(
+      buildTable(
+        [
+          { title: 'Dosya', render: (r) => r.name },
+          { title: 'Sonuç', render: (r) => INVOICE_STATUS[r.status] || r.status },
+          { title: 'Ayrıntı', render: (r) => r.detail || '—' },
+          { title: 'Fiş', num: true, render: (r) => (r.receipt_id ? '#' + r.receipt_id : '—') },
+        ],
+        rows,
+        null,
+        (row) => (row.receipt_id ? openDetail(row.receipt_id) : null)
+      )
+    );
+
+    /* Mükerrer diye atlananlar için "yine de ekle": karar sistemin değil
+       kullanıcının. Aynı tedarikçiden aynı gün aynı tutarda iki gerçek fatura
+       olabilir; gerçek veride öyle örnekler vardı. */
+    const forceable = job.results.filter((r) => r.status === 'mukerrer');
+    if (forceable.length) {
+      const box = h('div', 'force-list');
+      box.appendChild(h('p', 'card-note',
+        forceable.length + ' dosya mükerrer diye atlandı. Gerçekten ayrı bir ' +
+        'fatura ise "yine de ekle" ile kaydedebilirsiniz.'));
+      forceable.forEach((r) => {
+        const row = h('div', 'curation-row');
+        const info = h('div', 'curation-info');
+        info.appendChild(h('span', 'curation-name', r.name));
+        info.appendChild(h('span', 'curation-meta', r.detail));
+        row.appendChild(info);
+        const btn = h('button', 'ghost-btn small', 'Yine de ekle');
+        btn.type = 'button';
+        btn.disabled = (job.can_force || []).indexOf(r.name) === -1;
+        if (btn.disabled) btn.title = 'Dosya bellekte yok; ZIP'i tekrar yükleyin.';
+        btn.addEventListener('click', async () => {
+          btn.disabled = true;
+          await forceAddInvoice(job.id, r.name);
+        });
+        row.appendChild(btn);
+        box.appendChild(row);
+      });
+      table.appendChild(box);
+    }
+  }
+}
+
+const INVOICE_STATUS = {
+  eklendi: 'eklendi',
+  mukerrer: 'mükerrer — atlandı',
+  atlandi: 'atlandı',
+  hata: 'hata',
+};
+
+async function forceAddInvoice(jobId, name) {
+  const summary = invoiceSlot('summary');
+  try {
+    const response = await fetch('/panel/api/fatura-ice-aktar/yine-ekle', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+      body: JSON.stringify({
+        is_id: jobId,
+        dosya: name,
+        odeme: document.getElementById('invoice-payment').value,
+      }),
+    });
+    const payload = await response.json();
+    if (!response.ok) {
+      summary.className = 'cleanup-summary is-error';
+      summary.textContent = payload.error || payload.detail || 'Eklenemedi.';
+      return;
+    }
+    if (payload.job) renderInvoiceJob(payload.job);
+    await refreshAll();
+  } catch (error) {
+    summary.className = 'cleanup-summary is-error';
+    summary.textContent = 'Eklenemedi: ' + error.message;
+  }
+}
+
+function initInvoiceImport() {
+  const button = document.getElementById('invoice-start');
+  if (!button) return;
+  button.addEventListener('click', startInvoiceImport);
+  /* Sayfa açılışında süren bir iş varsa izlemeye devam et. */
+  pollInvoiceJob('');
+}
+
+/* --------------------------------------------------------------------- */
 /* Menü Excel'inden reçete içe aktarma                                    */
 /* --------------------------------------------------------------------- */
 
@@ -2230,6 +2615,7 @@ const RENDERERS = {
   products: renderProducts,
   recipes: renderRecipes,
   incomes: renderIncomes,
+  staff: renderStaff,
 };
 
 function showError(message) {
@@ -2420,6 +2806,8 @@ async function boot() {
   initViewToggles();
   initCleanup();
   initRecipeImport();
+  initInvoiceImport();
+  initStaff();
   initResize();
 
   // Dönem düğmeleri sunucudan gelen listeden kurulur — /rapor ile aynı dönemler.

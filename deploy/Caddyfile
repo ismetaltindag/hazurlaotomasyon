@@ -1,20 +1,19 @@
-# Her işletme kendi alt alan adında. Caddy TLS'i otomatik alıyor.
+# Her isletme kendi alt alan adinda. Caddy TLS'i otomatik aliyor.
 #
-# ÖNEMLİ: her iki alt alan adının A kaydı bu sunucuya bakmalı, yoksa Caddy
-# sertifika alamaz. Ayrıca BotFather'da her bot için ayrı /setdomain:
-#   HAZ botu    -> haz.ALAN-ADINIZ
-#   Pietra botu -> pietra.ALAN-ADINIZ
-# Bu adım atlanırsa Telegram Login Widget çalışmaz (panele girilemez).
+# ONEMLI: BotFather'da her bot icin ayri /setdomain:
+#   @Hazurla_bot           -> haz.hazmeyhane.com.tr
+#   @Pietrasocialhouse_bot -> pietra.hazmeyhane.com.tr
+# Bu adim atlanirsa Telegram Login Widget calismaz (panele girilemez).
+#
+# `email` satiri bilerek YOK: ACME icin zorunlu degil ve yer tutucu bir e-posta
+# adresi Caddy'yi ZeroSSL'e dusurup "invalid_email" hatasiyla sertifika alamaz
+# hale getiriyor -- bir kez yasandi. Sertifika bitis uyarisi almak isterseniz
+# GERCEK bir adresle `email ...` satiri ekleyin.
 
-{
-	# Sertifika uyarıları buraya gelir.
-	email SIZIN@EPOSTANIZ
-}
-
-haz.ALAN-ADINIZ {
+haz.hazmeyhane.com.tr {
 	reverse_proxy app_haz:8000
 }
 
-pietra.ALAN-ADINIZ {
+pietra.hazmeyhane.com.tr {
 	reverse_proxy app_pietra:8000
 }

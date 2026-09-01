@@ -993,3 +993,23 @@ body.drawer-open { overflow: hidden; }
 }
 .curation-select.narrow { max-width: 130px; }
 .curation-input.file { text-align: left; width: auto; max-width: 340px; padding: 4px 6px; }
+
+/* Toplu içe aktarma ilerleme şeridi. Yüzde metinle de yazılıyor (şeridin
+   yanında) — renk ve genişlik tek kanal olamaz. */
+.import-bar {
+  background: var(--wash);
+  border-radius: 4px;
+  height: 6px;
+  margin: 0 0 10px;
+  overflow: hidden;
+}
+.import-bar > span {
+  background: var(--series-1);
+  display: block;
+  height: 100%;
+  transition: width 300ms linear;
+  width: 0;
+}
+/* Pasif personel satırı: soluk ama okunur — gizlemiyoruz, geçmişi taşıyor. */
+.curation-row.is-muted { opacity: 0.55; }
+.kv-value.staff-help { color: var(--text-muted); font-size: 12px; font-weight: 400; text-align: right; max-width: 60%; }

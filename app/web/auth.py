@@ -19,7 +19,7 @@ from dataclasses import dataclass
 from fastapi import HTTPException, Request, Response
 
 from app.config import settings
-from app.core.enums import Role
+from app.core.enums import PANEL_ROLES as _PANEL_ROLES, Role
 
 COOKIE_NAME = "haz_panel"
 COOKIE_PATH = "/panel"
@@ -29,7 +29,8 @@ COOKIE_PATH = "/panel"
 LOGIN_MAX_AGE_SECONDS = 86_400
 
 # Panele yalnızca yönetici ve işletme sahibi girer; personel giremez.
-PANEL_ROLES: frozenset[Role] = frozenset({Role.admin, Role.manager})
+# Tanım `core.enums`ta — services/staff da aynı kümeyi kullanıyor.
+PANEL_ROLES = _PANEL_ROLES
 
 
 class LoginError(Exception):

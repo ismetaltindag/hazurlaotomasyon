@@ -9,6 +9,7 @@ from __future__ import annotations
 import hmac
 import logging
 from datetime import date, datetime, timezone
+from functools import lru_cache
 from pathlib import Path
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile
@@ -17,7 +18,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
-from app.core.enums import MergeStatus, ReceiptStatus, Role
+from app.core.enums import MergeStatus, PaymentMethod, ReceiptStatus, Role
 from app.db.models import (
     ExpenseRecord,
     Personnel,
@@ -26,10 +27,12 @@ from app.db.models import (
 )
 from app.db.session import get_session
 from app.services import archive
+from app.services import bulk_import
 from app.services import curation
 from app.services import expense as svc
 from app.services import menu_import
 from app.services import report as rpt
+from app.services import staff
 from app.services import supplier_registry as registry
 from app.services import sheets
 from app.web import api, auth
@@ -82,6 +85,19 @@ def _render(name: str, replacements: dict[str, str], *, csp: str) -> HTMLRespons
             "Cache-Control": "no-store",
         },
     )
+
+
+@lru_cache(maxsize=1)
+def _vision_provider():
+    """Paneldeki toplu içe aktarma için tek Claude istemcisi.
+
+    **Tembel** kuruluyor: `ClaudeVisionProvider()` import anında yaratılsa
+    testler `routes`u import ederken API anahtarı arardı. `lru_cache` ile de
+    her istekte yeni bir HTTP istemcisi açılmıyor.
+    """
+    from app.vision.claude_provider import ClaudeVisionProvider
+
+    return ClaudeVisionProvider()
 
 
 def _parse_cutoff(value: str) -> date | None:
@@ -295,6 +311,103 @@ async def products(
     )
 
 
+# --------------------------------------------------------------------------- #
+# Personel yönetimi (yalnızca admin)
+# --------------------------------------------------------------------------- #
+async def _require_admin(session: AsyncSession, user: auth.PanelUser) -> Personnel:
+    """Personel yönetimi yalnızca işletme sahibinde.
+
+    Yönetici (manager) kişi ekleyip rol değiştirebilse kendini admin
+    yapabilirdi; yetki yükseltmeyi yetkinin kendisiyle yapmak, yetki diye bir
+    şey bırakmaz.
+    """
+    person = await _acting_personnel(session, user)
+    if person.role is not Role.admin:
+        raise HTTPException(status_code=403, detail=ONLY_ADMIN)
+    return person
+
+
+@router.get("/api/personel")
+async def staff_list(
+    session: AsyncSession = Depends(get_session),
+    user: auth.PanelUser = Depends(auth.require_api_user),
+) -> JSONResponse:
+    person = await _require_admin(session, user)
+    rows = await staff.listing(session, viewer_id=person.id)
+    return JSONResponse(
+        {
+            "roles": [
+                {
+                    "value": role.value,
+                    "label": staff.ROLE_TR[role],
+                    "help": staff.ROLE_HELP[role],
+                    "can_login": role in auth.PANEL_ROLES,
+                }
+                for role in (Role.admin, Role.manager, Role.staff)
+            ],
+            "people": [
+                {
+                    "id": r.id,
+                    "telegram_user_id": str(r.telegram_user_id),
+                    "name": r.name,
+                    "role": r.role.value,
+                    "role_label": staff.ROLE_TR[r.role],
+                    "is_active": r.is_active,
+                    "can_login": r.can_login,
+                    "receipts": r.receipts,
+                    "is_self": r.is_self,
+                }
+                for r in rows
+            ],
+        },
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+@router.post("/api/personel")
+async def staff_add(
+    request: Request,
+    session: AsyncSession = Depends(get_session),
+    user: auth.PanelUser = Depends(auth.require_api_user),
+) -> JSONResponse:
+    person = await _require_admin(session, user)
+    body = await request.json()
+    try:
+        result = await staff.add(
+            session,
+            telegram_id=body.get("telegram_user_id"),
+            name=str(body.get("name", "")),
+            role=body.get("role"),
+            actor=person,
+        )
+    except ValueError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+    return JSONResponse({"ok": True, "message": result.message})
+
+
+@router.patch("/api/personel/{personnel_id}")
+async def staff_update(
+    personnel_id: int,
+    request: Request,
+    session: AsyncSession = Depends(get_session),
+    user: auth.PanelUser = Depends(auth.require_api_user),
+) -> JSONResponse:
+    person = await _require_admin(session, user)
+    body = await request.json()
+    try:
+        result = await staff.update(
+            session,
+            personnel_id,
+            actor=person,
+            role=body.get("role"),
+            is_active=body.get("is_active"),
+            name=body.get("name"),
+        )
+    except ValueError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=409)
+    return JSONResponse({"ok": True, "message": result.message})
+
+
 @router.get("/api/duzeltme")
 async def curation_queue(
     session: AsyncSession = Depends(get_session),
@@ -443,6 +556,118 @@ async def decide_merge(
 # fazlasıyla bol ve 2 GB'lık sunucuda belleği koruyor (openpyxl dosyayı
 # tamamen bellekte açıyor).
 MAX_IMPORT_BYTES = 5 * 1024 * 1024
+
+
+@router.post("/api/fatura-ice-aktar")
+async def import_invoices(
+    dosya: UploadFile = File(...),
+    odeme: str = Form(""),
+    session: AsyncSession = Depends(get_session),
+    user: auth.PanelUser = Depends(auth.require_api_user),
+) -> JSONResponse:
+    """ZIP içindeki e-fatura PDF'lerini toplu içe aktarır (arka planda).
+
+    Her belge normal fiş akışından geçiyor: mükerrer kontrolü → Claude okuma →
+    gider taslağı → onay kuyruğu. Excel'den kayıt üretmenin aksine belge
+    saklanıyor ve satır kalemleri çıkıyor.
+
+    İş arka planda sürüyor; ilerleme `GET` ile sorgulanıyor. Yarıda kesilirse
+    aynı ZIP tekrar yüklenebilir — işlenmiş dosyalar hash'ten atlanır.
+    """
+    person = await _acting_personnel(session, user)
+    if person.role not in auth.PANEL_ROLES:
+        raise HTTPException(status_code=403, detail=ONLY_MANAGERS)
+
+    name = (dosya.filename or "").lower()
+    if not name.endswith(".zip"):
+        return JSONResponse(
+            {"error": "Yalnızca .zip dosyası kabul ediliyor."}, status_code=400
+        )
+
+    payment = None
+    if odeme.strip():
+        try:
+            payment = PaymentMethod(odeme.strip())
+        except ValueError:
+            return JSONResponse({"error": "Ödeme şekli geçersiz."}, status_code=400)
+
+    content = await dosya.read()
+    try:
+        job = await bulk_import.start(
+            content,
+            actor_id=person.id,
+            actor_name=person.name,
+            default_payment=payment,
+            provider=_vision_provider(),
+        )
+    except ValueError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+
+    logger.warning(
+        "Toplu fatura içe aktarma başladı (%s): %s dosya", person.name, job.total
+    )
+    return JSONResponse({"ok": True, "job": job.as_dict()})
+
+
+@router.post("/api/fatura-ice-aktar/yine-ekle")
+async def force_add_invoice(
+    request: Request,
+    session: AsyncSession = Depends(get_session),
+    user: auth.PanelUser = Depends(auth.require_api_user),
+) -> JSONResponse:
+    """Mükerrer diye atlanmış bir faturayı kullanıcının isteğiyle ekler.
+
+    Karar kullanıcının: aynı tedarikçiden aynı gün aynı tutarda iki gerçek
+    fatura olabilir. Sistem atlamayı varsayılan yapıyor ama kapıyı kapatmıyor.
+    """
+    person = await _acting_personnel(session, user)
+    if person.role not in auth.PANEL_ROLES:
+        raise HTTPException(status_code=403, detail=ONLY_MANAGERS)
+
+    body = await request.json()
+    payment = None
+    if str(body.get("odeme", "")).strip():
+        try:
+            payment = PaymentMethod(str(body["odeme"]).strip())
+        except ValueError:
+            return JSONResponse({"error": "Ödeme şekli geçersiz."}, status_code=400)
+
+    try:
+        result = await bulk_import.force_add(
+            str(body.get("is_id", "")),
+            str(body.get("dosya", "")),
+            actor_id=person.id,
+            default_payment=payment,
+            provider=_vision_provider(),
+        )
+    except ValueError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=409)
+
+    logger.warning(
+        "Mükerrer fatura kullanıcı kararıyla eklendi (%s): %s -> %s",
+        person.name, result.name, result.status,
+    )
+    job = bulk_import.get_job(str(body.get("is_id", "")))
+    return JSONResponse(
+        {
+            "ok": True,
+            "result": {"name": result.name, "status": result.status,
+                       "detail": result.detail, "receipt_id": result.receipt_id},
+            "job": job.as_dict() if job else None,
+        }
+    )
+
+
+@router.get("/api/fatura-ice-aktar")
+async def import_invoices_status(
+    is_id: str = "",
+    user: auth.PanelUser = Depends(auth.require_api_user),
+) -> JSONResponse:
+    """Süren ya da belirtilen içe aktarma işinin durumu."""
+    job = bulk_import.get_job(is_id) if is_id else bulk_import.active_job()
+    if job is None:
+        return JSONResponse({"job": None}, headers={"Cache-Control": "no-store"})
+    return JSONResponse({"job": job.as_dict()}, headers={"Cache-Control": "no-store"})
 
 
 @router.post("/api/recete-ice-aktar")
