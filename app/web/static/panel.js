@@ -2021,7 +2021,7 @@ function renderInvoiceJob(job) {
         const btn = h('button', 'ghost-btn small', 'Yine de ekle');
         btn.type = 'button';
         btn.disabled = (job.can_force || []).indexOf(r.name) === -1;
-        if (btn.disabled) btn.title = 'Dosya bellekte yok; ZIP'i tekrar yükleyin.';
+        if (btn.disabled) btn.title = "Dosya bellekte yok; ZIP'i tekrar yükleyin.";
         btn.addEventListener('click', async () => {
           btn.disabled = true;
           await forceAddInvoice(job.id, r.name);

@@ -61,9 +61,39 @@ async def find_overflows(page, where: str) -> list[str]:
     return [f"[TAŞMA/{where}] {line}" for line in dict.fromkeys(rows)]
 
 
+def check_js_syntax() -> list[str]:
+    """panel.js'i tarayıcıya vermeden önce ayrıştırılabilirliğini doğrular.
+
+    Bir kez yaşandı: tek tırnaklı bir metnin içinde kaçışlanmamış kesme
+    işareti ("ZIP'i") dosyayı bozdu ve **panelin tamamı** çalışmadı — sunucu
+    200 dönüyor, HTML geliyor, JS sessizce ayrıştırılamıyor. Tarayıcı
+    açmadan yakalanabilecek bir hataydı.
+    """
+    import shutil
+    import subprocess
+
+    node = shutil.which("node")
+    if node is None:
+        return ["[ATLANDI] node yok, JS sözdizimi kontrol edilemedi"]
+
+    out = []
+    for name in ("panel.js", "login.js"):
+        path = Path(__file__).resolve().parent.parent / "app" / "web" / "static" / name
+        result = subprocess.run([node, "--check", str(path)], capture_output=True, text=True)
+        if result.returncode != 0:
+            first = (result.stderr or "").strip().splitlines()
+            out.append(f"[JS SÖZDİZİMİ] {name}: " + " | ".join(first[:3]))
+    return out
+
+
 async def main(base: str, password: str, receipt_id: int, width: int, height: int) -> int:
     OUT.mkdir(exist_ok=True)
-    problems: list[str] = []
+    problems: list[str] = check_js_syntax()
+    if any("SÖZDİZİMİ" in p for p in problems):
+        print("JS ayrıştırılamıyor — tarayıcı açmaya gerek yok:")
+        for line in problems:
+            print(" ", line)
+        return 1
 
     async with async_playwright() as p:
         browser = await p.chromium.launch()
