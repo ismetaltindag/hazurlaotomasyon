@@ -478,7 +478,11 @@ async def test_panel_income_block_hides_numbers_without_income(session):
     from app.web import api
 
     await _expense(session, day=date(2026, 8, 10), total="5000")
-    payload = await api.build_incomes(session, "this_month")
+    # Dönem "all": testler bugünün hangi ay olduğuna bağlı OLMAMALI.
+    # İlk hâlleri "this_month" kullanıyordu ve 31 Ağustos'ta geçip 1 Eylül'de
+    # kırıldılar — Ağustos verisi artık "bu ay" değildi. Tarihe bağımlı test,
+    # kod bozulmadan kırmızıya döner ve güveni yok eder.
+    payload = await api.build_incomes(session, "all")
 
     summary = payload["summary"]
     assert summary["has_income"] is False
@@ -497,7 +501,11 @@ async def test_panel_income_block_reports_profit(session):
         cash="4000", card="6000", tickets=80,
     )
     await _expense(session, day=date(2026, 8, 10), total="4000")
-    payload = await api.build_incomes(session, "this_month")
+    # Dönem "all": testler bugünün hangi ay olduğuna bağlı OLMAMALI.
+    # İlk hâlleri "this_month" kullanıyordu ve 31 Ağustos'ta geçip 1 Eylül'de
+    # kırıldılar — Ağustos verisi artık "bu ay" değildi. Tarihe bağımlı test,
+    # kod bozulmadan kırmızıya döner ve güveni yok eder.
+    payload = await api.build_incomes(session, "all")
 
     summary = payload["summary"]
     assert summary["has_income"] is True
@@ -519,7 +527,11 @@ async def test_panel_income_block_marks_loss_with_word(session):
 
     await _income(session, day=date(2026, 8, 10), gross="1000")
     await _expense(session, day=date(2026, 8, 10), total="4000")
-    payload = await api.build_incomes(session, "this_month")
+    # Dönem "all": testler bugünün hangi ay olduğuna bağlı OLMAMALI.
+    # İlk hâlleri "this_month" kullanıyordu ve 31 Ağustos'ta geçip 1 Eylül'de
+    # kırıldılar — Ağustos verisi artık "bu ay" değildi. Tarihe bağımlı test,
+    # kod bozulmadan kırmızıya döner ve güveni yok eder.
+    payload = await api.build_incomes(session, "all")
 
     summary = payload["summary"]
     assert summary["profit_positive"] is False
@@ -532,7 +544,11 @@ async def test_dashboard_health_lists_missing_income_days(session):
     from app.web import api
 
     await _income(session, day=date(2026, 8, 10), gross="1000")
-    payload = await api.build_incomes(session, "this_month")
+    # Dönem "all": testler bugünün hangi ay olduğuna bağlı OLMAMALI.
+    # İlk hâlleri "this_month" kullanıyordu ve 31 Ağustos'ta geçip 1 Eylül'de
+    # kırıldılar — Ağustos verisi artık "bu ay" değildi. Tarihe bağımlı test,
+    # kod bozulmadan kırmızıya döner ve güveni yok eder.
+    payload = await api.build_incomes(session, "all")
     # Dönem içinde ilk kayıttan sonra bugüne kadarki günler eksik sayılıyor;
     # sayı ile not ayrışmamalı.
     if payload["missing_days"]:

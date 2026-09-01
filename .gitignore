@@ -30,6 +30,9 @@ scripts/_shots/
 # Muhasebe paketi çıktısı — gerçek belge görüntüleri ve tutarlar (KVKK)
 run_package/
 
+# İçe aktarma denemeleri için kopyalanan menü Excel'i (gerçek reçeteler)
+_menu_tmp.xlsx
+
 # Lokal SQLite veritabanı (gerçek gider kayıtları) ve migration yedekleri
 *.db
 *.db.bak

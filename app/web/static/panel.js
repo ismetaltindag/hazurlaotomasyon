@@ -23,6 +23,7 @@ const state = {
   incomes: null,        // Gelirler sekmesi
   cleanup: null,        // Arşivle ve temizle (admin)
   curation: null,       // Düzeltme kuyruğu (kategori + malzeme)
+  recipeImport: null,   // Excel içe aktarma durumu
   // Özet'ten inilen kova: {key, label, ids}. Boşsa kuyruk tam görünür.
   inboxFilter: null,
   // Dönem düğmeleri sunucunun listesiyle bir kez hizalanır.
@@ -1690,6 +1691,153 @@ async function saveManualPrice(productId, price, vatIncluded, vatPercent) {
 }
 
 /* --------------------------------------------------------------------- */
+/* Menü Excel'inden reçete içe aktarma                                    */
+/* --------------------------------------------------------------------- */
+
+/* İki adım: ÖNİZLE hiçbir şey yazmaz ama raporu aynen üretir, sonra UYGULA
+   yazar. Aynı dosya iki kez yükleniyor — sunucuda geçici durum tutmamak için
+   bilinçli: yarım kalmış bir yükleme oturumu, "uyguladım sandım" hatasının
+   kaynağı olurdu. Dosya ~26 KB, ikinci yükleme bedava sayılır. */
+function importState() {
+  if (!state.recipeImport) state.recipeImport = { previewed: false };
+  return state.recipeImport;
+}
+
+async function sendImport(apply) {
+  const input = document.getElementById('import-file');
+  const summary = document.querySelector('[data-card="recipe-import"] [data-slot="summary"]');
+  const detail = document.querySelector('[data-card="recipe-import"] [data-slot="detail"]');
+  const applyBtn = document.getElementById('import-apply');
+
+  if (!input.files || !input.files.length) {
+    summary.className = 'cleanup-summary is-error';
+    summary.textContent = 'Önce bir .xlsx dosyası seçin.';
+    return;
+  }
+
+  summary.className = 'cleanup-summary';
+  summary.textContent = apply ? 'İçe aktarılıyor…' : 'Okunuyor, hiçbir şey yazılmıyor…';
+  clear(detail);
+
+  const body = new FormData();
+  body.append('dosya', input.files[0]);
+  body.append('uygula', apply ? 'true' : 'false');
+
+  try {
+    const response = await fetch('/panel/api/recete-ice-aktar', {
+      method: 'POST',
+      headers: { Accept: 'application/json' },
+      body: body,
+    });
+    const payload = await response.json();
+    if (!response.ok) {
+      summary.className = 'cleanup-summary is-error';
+      summary.textContent = payload.error || payload.detail || 'İçe aktarma başarısız.';
+      applyBtn.disabled = true;
+      return;
+    }
+
+    renderImportReport(payload);
+    summary.className = 'cleanup-summary ' + (payload.applied ? 'is-done' : '');
+    summary.textContent =
+      (payload.applied ? 'Uygulandı: ' : 'ÖNİZLEME (hiçbir şey yazılmadı): ') +
+      payload.summary;
+
+    /* Uygula düğmesi yalnızca önizlemeden SONRA açılıyor: ne olacağını
+       görmeden yazmayı zorlaştırmak, onay/ret akışındaki aynı kural. */
+    importState().previewed = !payload.applied;
+    applyBtn.disabled = payload.applied;
+
+    if (payload.applied) {
+      await load(state.period, 'recipes');
+      await loadCuration();
+    }
+  } catch (error) {
+    summary.className = 'cleanup-summary is-error';
+    summary.textContent = 'İçe aktarma başarısız: ' + error.message;
+  }
+}
+
+function renderImportReport(p) {
+  const detail = document.querySelector('[data-card="recipe-import"] [data-slot="detail"]');
+  clear(detail);
+
+  const rows = [
+    { label: 'Dosyada okunan', value: p.read.recipes + ' reçete · ' + p.read.products + ' malzeme' },
+    { label: 'Yeni reçete', value: String(p.recipes_created) },
+    { label: 'Güncellenen reçete', value: String(p.recipes_updated) },
+    { label: 'Yeni ürün kartı', value: String(p.products_created) },
+    { label: 'Eşleşen malzeme satırı', value: String(p.items_linked) },
+  ];
+  const kv = h('div', 'kv-list');
+  rows.forEach((row) => {
+    const line = h('div', 'kv-row');
+    line.appendChild(h('span', 'kv-label', row.label));
+    line.appendChild(h('span', 'kv-value', row.value));
+    kv.appendChild(line);
+  });
+  detail.appendChild(kv);
+
+  if (p.file_warnings && p.file_warnings.length) {
+    detail.appendChild(h('p', 'card-note is-error',
+      'Dosya uyarıları: ' + p.file_warnings.join(' · ')));
+  }
+
+  if (p.quantity_problem_count) {
+    detail.appendChild(h('p', 'card-note',
+      p.quantity_problem_count + ' satırın miktarı okunamadı; o satırlar ' +
+      'miktarsız yazılır ve maliyete girmez.'));
+  }
+
+  /* Eşleşmeyenler en çok kullanılandan başlıyor ve öneriler yanında:
+     "DOMATES 6 reçetede ~ DOMATES SALKIM" satırı Excel'i düzeltmek için
+     doğrudan eyleme dönüşüyor. Eşleşmeyen malzeme maliyeti eksik bırakır. */
+  if (p.unmatched && p.unmatched.length) {
+    detail.appendChild(h('p', 'card-note',
+      p.unmatched.length + ' malzeme adı ana listede bulunamadı — bunlar ' +
+      'ürün kartına bağlanmaz ve reçetenin maliyeti eksik kalır. Çoğu yazım ' +
+      'farkı; Excel’de düzeltip yeniden aktarabilir ya da aşağıdaki ' +
+      '“bağlanmamış malzemeler” kartından elle eşleştirebilirsiniz.'));
+    detail.appendChild(
+      buildTable(
+        [
+          { title: 'Malzeme', render: (r) => r.name },
+          { title: 'Kaç reçetede', num: true, render: (r) => String(r.uses) },
+          {
+            title: 'Benzer ürün kartı',
+            render: (r) => (r.suggestions.length ? r.suggestions.join(', ') : '—'),
+          },
+        ],
+        p.unmatched,
+        null
+      )
+    );
+  }
+}
+
+function initRecipeImport() {
+  const input = document.getElementById('import-file');
+  const preview = document.getElementById('import-preview');
+  const applyBtn = document.getElementById('import-apply');
+  if (!input || !preview || !applyBtn) return;
+
+  /* Dosya değişince Uygula tekrar kilitleniyor: bir dosyayı önizleyip
+     başkasını uygulamak, gördüğünüzden farklı bir şey yazmak olurdu. */
+  input.addEventListener('change', () => {
+    applyBtn.disabled = true;
+    const summary = document.querySelector('[data-card="recipe-import"] [data-slot="summary"]');
+    summary.className = 'cleanup-summary';
+    summary.textContent = input.files.length
+      ? input.files[0].name + ' seçildi. “Önizle” ile ne olacağını görün.'
+      : '';
+    clear(document.querySelector('[data-card="recipe-import"] [data-slot="detail"]'));
+  });
+
+  preview.addEventListener('click', () => sendImport(false));
+  applyBtn.addEventListener('click', () => sendImport(true));
+}
+
+/* --------------------------------------------------------------------- */
 /* Düzeltme kuyruğu: kategori ve malzeme eşleştirme                       */
 /* --------------------------------------------------------------------- */
 
@@ -2271,6 +2419,7 @@ async function boot() {
   initTabs();
   initViewToggles();
   initCleanup();
+  initRecipeImport();
   initResize();
 
   // Dönem düğmeleri sunucudan gelen listeden kurulur — /rapor ile aynı dönemler.

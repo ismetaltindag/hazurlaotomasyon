@@ -11,7 +11,7 @@ import logging
 from datetime import date, datetime, timezone
 from pathlib import Path
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -28,6 +28,7 @@ from app.db.session import get_session
 from app.services import archive
 from app.services import curation
 from app.services import expense as svc
+from app.services import menu_import
 from app.services import report as rpt
 from app.services import supplier_registry as registry
 from app.services import sheets
@@ -436,6 +437,114 @@ async def decide_merge(
         await registry.reject_merge(session, suggestion, person)
         message = "Ayrı firma olarak tutuldu. Bu çift bir daha sorulmayacak."
     return JSONResponse({"ok": True, "message": message})
+
+
+# Yüklenen dosya için üst sınır. Menü Excel'i gerçek veride ~26 KB; 5 MB
+# fazlasıyla bol ve 2 GB'lık sunucuda belleği koruyor (openpyxl dosyayı
+# tamamen bellekte açıyor).
+MAX_IMPORT_BYTES = 5 * 1024 * 1024
+
+
+@router.post("/api/recete-ice-aktar")
+async def import_recipes(
+    dosya: UploadFile = File(...),
+    uygula: bool = Form(False),
+    session: AsyncSession = Depends(get_session),
+    user: auth.PanelUser = Depends(auth.require_api_user),
+) -> JSONResponse:
+    """Menü Excel'inden reçete içe aktarma.
+
+    `uygula=false` **hiçbir şey yazmaz** ama raporu aynen üretir: panelin
+    "önizle" adımı bu. Kuru çalıştırma ile gerçek çalıştırma arasında mantık
+    farkı yok (`menu_import.apply(commit=...)`), olsaydı önizleme yanıltıcı
+    olurdu.
+
+    Dosya diske yazılmıyor, bellekten okunuyor — sunucuda kalıcı bir kopya
+    bırakmanın faydası yok, arşivlenecek bir belge değil.
+    """
+    person = await _acting_personnel(session, user)
+    if person.role not in auth.PANEL_ROLES:
+        raise HTTPException(status_code=403, detail=ONLY_MANAGERS)
+
+    name = (dosya.filename or "").lower()
+    if not name.endswith((".xlsx", ".xlsm")):
+        return JSONResponse(
+            {"error": "Yalnızca .xlsx dosyası kabul ediliyor."}, status_code=400
+        )
+
+    content = await dosya.read()
+    if not content:
+        return JSONResponse({"error": "Dosya boş."}, status_code=400)
+    if len(content) > MAX_IMPORT_BYTES:
+        return JSONResponse(
+            {
+                "error": (
+                    f"Dosya çok büyük ({len(content) / 1024 / 1024:.1f} MB). "
+                    f"Sınır {MAX_IMPORT_BYTES // 1024 // 1024} MB."
+                )
+            },
+            status_code=413,
+        )
+
+    try:
+        data = menu_import.read_bytes(content)
+    except Exception:
+        logger.exception("Menü Excel'i okunamadı: %s", dosya.filename)
+        return JSONResponse(
+            {"error": "Dosya okunamadı. Menü şablonuna uygun bir .xlsx olmalı."},
+            status_code=400,
+        )
+
+    if not data.recipes:
+        return JSONResponse(
+            {
+                "error": (
+                    "Dosyada reçete bulunamadı. “REÇETE” adlı bir sayfa ve "
+                    "malzeme listeleri bekleniyor."
+                ),
+                "file_warnings": data.warnings,
+            },
+            status_code=400,
+        )
+
+    try:
+        report = await menu_import.apply(session, data, commit=bool(uygula))
+    except Exception:
+        logger.exception("Reçete içe aktarma başarısız")
+        await session.rollback()
+        return JSONResponse(
+            {"error": "İçe aktarma sırasında hata oluştu; hiçbir şey yazılmadı."},
+            status_code=500,
+        )
+
+    if report.applied:
+        logger.warning(
+            "Reçete içe aktarıldı (%s): %s", person.name, report.summary()
+        )
+
+    return JSONResponse(
+        {
+            "ok": True,
+            "applied": report.applied,
+            "summary": report.summary(),
+            "read": {"recipes": len(data.recipes), "products": len(data.products)},
+            "products_created": report.products_created,
+            "recipes_created": report.recipes_created,
+            "recipes_updated": report.recipes_updated,
+            "items_linked": report.items_linked,
+            "file_warnings": report.file_warnings,
+            "quantity_problems": report.quantity_problems[:20],
+            "quantity_problem_count": len(report.quantity_problems),
+            # Eşleşmeyenler en çok kullanılandan başlayarak: "DOMATES 6
+            # reçetede" satırı, tek reçetede geçen bir addan önce gelmeli.
+            "unmatched": [
+                {"name": name, "uses": uses, "suggestions": suggestions}
+                for name, (uses, suggestions) in sorted(
+                    report.unmatched.items(), key=lambda kv: -kv[1][0]
+                )
+            ],
+        }
+    )
 
 
 @router.patch("/api/recete/{recipe_id}")

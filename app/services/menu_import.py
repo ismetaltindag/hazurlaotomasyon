@@ -116,8 +116,12 @@ def split_ingredient(text: str) -> tuple[str, Decimal | None, str | None, str | 
     return name, quantity, unit, note
 
 
-def read(path: Path) -> MenuFile:
-    """Excel'i okur; hiçbir şey yazmaz."""
+def read(path) -> MenuFile:
+    """Excel'i okur; hiçbir şey yazmaz.
+
+    Yol ya da dosya benzeri nesne kabul eder — panelden yüklenen dosyayı diske
+    yazmadan okumak için (bkz. `read_bytes`).
+    """
     from openpyxl import load_workbook
 
     workbook = load_workbook(path, data_only=True)
@@ -191,3 +195,184 @@ def read(path: Path) -> MenuFile:
             result.recipes.append(recipe)
 
     return result
+
+
+# --------------------------------------------------------------------------- #
+# Veritabanına yazma
+# --------------------------------------------------------------------------- #
+# Bu bölüm bir süre `scripts/import_menu.py` içinde yaşadı. Panelden de içe
+# aktarma istenince buraya taşındı: iki yerde iki ayrı "içe aktarma" mantığı,
+# komut satırından yapılanla panelden yapılanın farklı sonuç vermesi demekti.
+# Script artık bu fonksiyonu çağırıyor.
+
+# Menü bölümü -> reçete türü. "İçecekler" bar tarafı sayılır.
+SECTION_TYPE_MAP: dict[str, str] = {"İÇECEKLER": "cocktail"}
+
+
+@dataclass
+class ImportReport:
+    """İçe aktarmanın sonucu — uygulanmadan önce de aynı rapor üretilir."""
+
+    products_created: int = 0
+    products_existing: int = 0
+    recipes_created: int = 0
+    recipes_updated: int = 0
+    items_linked: int = 0
+    # eşleşmeyen malzeme adı -> (kaç reçetede, en yakın adaylar)
+    unmatched: dict[str, tuple[int, list[str]]] = field(default_factory=dict)
+    quantity_problems: list[str] = field(default_factory=list)
+    file_warnings: list[str] = field(default_factory=list)
+    applied: bool = False
+
+    @property
+    def recipes_total(self) -> int:
+        return self.recipes_created + self.recipes_updated
+
+    def summary(self) -> str:
+        parts = [
+            f"{self.recipes_total} reçete ({self.recipes_created} yeni, "
+            f"{self.recipes_updated} güncellendi)",
+            f"{self.products_created} yeni ürün kartı",
+            f"{self.items_linked} malzeme satırı eşleşti",
+        ]
+        if self.unmatched:
+            parts.append(f"{len(self.unmatched)} ad eşleşmedi")
+        return " · ".join(parts)
+
+
+def _closest(name: str, pool: list[str], limit: int = 2) -> list[str]:
+    """Eşleşmeyen bir ada en yakın ürün adları — Excel'i düzeltmek için ipucu."""
+    from app.services.supplier import similarity
+
+    normalized = normalize_product_name(name)
+    scored = sorted(
+        ((similarity(normalized, candidate), candidate) for candidate in pool),
+        reverse=True,
+    )
+    return [candidate for score, candidate in scored[:limit] if score >= 0.6]
+
+
+async def apply(session, data: "MenuFile", *, commit: bool) -> ImportReport:
+    """Okunan menü dosyasını veritabanına yazar.
+
+    `commit=False` ise hiçbir şey kalıcı olmaz (rollback) ama rapor **aynen**
+    üretilir — panelin "önizle" adımı bu. Kuru çalıştırma ile gerçek çalıştırma
+    arasında mantık farkı yok; olsaydı önizleme yanıltıcı olurdu.
+
+    Var olan reçete yeniden içe aktarılırsa satırları **silinip yeniden**
+    yazılır: Excel'den çıkarılan bir malzemenin veritabanında kalması,
+    maliyeti sessizce şişirirdi.
+    """
+    from sqlalchemy import select
+
+    from app.core.enums import RecipeType
+    from app.db.models import Category, Product, Recipe, RecipeItem
+
+    report = ImportReport(file_warnings=list(data.warnings))
+
+    categories = {
+        code: cid
+        for code, cid in (await session.execute(select(Category.code, Category.id))).all()
+    }
+
+    existing = {
+        p.normalized_name: p
+        for p in (
+            await session.scalars(select(Product).where(Product.merged_into_id.is_(None)))
+        ).all()
+    }
+    report.products_existing = len(existing)
+
+    for normalized, (display, category_code) in sorted(data.products.items()):
+        if normalized in existing:
+            continue
+        product = Product(
+            name=display,
+            normalized_name=normalized,
+            category_id=categories.get(category_code),
+        )
+        session.add(product)
+        existing[normalized] = product
+        report.products_created += 1
+    await session.flush()
+
+    pool = list(existing.keys())
+    unmatched_uses: dict[str, list[str]] = {}
+
+    for imported in data.recipes:
+        normalized_name = normalize_product_name(imported.name)
+        recipe = await session.scalar(
+            select(Recipe).where(Recipe.normalized_name == normalized_name)
+        )
+        if recipe is None:
+            recipe = Recipe(name=imported.name, normalized_name=normalized_name)
+            session.add(recipe)
+            report.recipes_created += 1
+        else:
+            report.recipes_updated += 1
+            for old in (
+                await session.scalars(
+                    select(RecipeItem).where(RecipeItem.recipe_id == recipe.id)
+                )
+            ).all():
+                await session.delete(old)
+
+        recipe.name = imported.name
+        recipe.recipe_type = RecipeType(
+            SECTION_TYPE_MAP.get(imported.section.upper(), "dish")
+        )
+        # Reçetedeki miktarlar "1 PAX" — tek porsiyon.
+        recipe.portions = 1
+        recipe.notes = imported.section + (
+            f" · porsiyon {imported.portion_note}" if imported.portion_note else ""
+        )
+        recipe.is_active = True
+        await session.flush()
+
+        for warning in imported.warnings:
+            report.quantity_problems.append(f"{imported.name}: {warning}")
+
+        for line_no, item in enumerate(imported.items, start=1):
+            product = existing.get(normalize_product_name(item.raw_name))
+            if product is None:
+                unmatched_uses.setdefault(item.raw_name, []).append(imported.name)
+            else:
+                report.items_linked += 1
+                if not product.base_unit:
+                    product.base_unit = item.unit
+            session.add(
+                RecipeItem(
+                    recipe_id=recipe.id,
+                    line_no=line_no,
+                    product_id=product.id if product else None,
+                    raw_name=item.raw_name[:256],
+                    quantity=item.quantity,
+                    unit=item.unit,
+                    waste_percent=0,
+                    note=item.note,
+                )
+            )
+
+    await session.flush()
+
+    report.unmatched = {
+        name: (len(uses), _closest(name, pool)) for name, uses in sorted(unmatched_uses.items())
+    }
+
+    if commit:
+        await session.commit()
+        report.applied = True
+    else:
+        await session.rollback()
+    return report
+
+
+def read_bytes(content: bytes) -> "MenuFile":
+    """Excel'i bellekteki baytlardan okur — panelden yüklenen dosya için.
+
+    `read()` yoldan okuyor; yüklenen dosyayı diske yazmamak için ayrı giriş.
+    Aynı ayrıştırıcıyı kullanıyor, ikinci bir okuma yolu açmıyoruz.
+    """
+    from io import BytesIO
+
+    return read(BytesIO(content))

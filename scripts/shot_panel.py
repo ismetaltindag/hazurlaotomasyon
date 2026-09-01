@@ -216,6 +216,31 @@ async def main(base: str, password: str, receipt_id: int, width: int, height: in
         else:
             problems.append("[YOK] Eşleşmeyen malzeme kartı görünmüyor.")
 
+        # Reçete içe aktarma kartı: dosya seçip önizleme
+        imp = page.locator('[data-card="recipe-import"]')
+        if await imp.count() and not await imp.is_hidden():
+            import os
+            xlsx = os.path.abspath("_menu_tmp.xlsx")
+            if os.path.exists(xlsx):
+                await page.set_input_files("#import-file", xlsx)
+                await page.click("#import-preview")
+                await page.wait_for_timeout(4000)
+                await imp.scroll_into_view_if_needed()
+                await page.screenshot(path=OUT / "10-ice-aktar.png")
+                print(f"→ {OUT / '10-ice-aktar.png'}")
+                txt = await imp.inner_text()
+                if "ÖNİZLEME" not in txt and "Uygulandı" not in txt:
+                    problems.append(f"[BOŞ] İçe aktarma raporu yok: {txt[:120]!r}")
+                else:
+                    rows = await page.locator('[data-card="recipe-import"] tbody tr').count()
+                    print(f"  içe aktarma: rapor geldi, {rows} eşleşmeyen malzeme listeli")
+                applied = await page.locator("#import-apply").is_disabled()
+                if applied:
+                    problems.append("[KİLİT] Önizlemeden sonra Uygula hâlâ kapalı.")
+                problems += await find_overflows(page, "içe aktarma")
+        else:
+            problems.append("[YOK] İçe aktarma kartı görünmüyor.")
+
         # Tedarikçiler sekmesi: birleştirme kararı düğmeleri
         await page.click('.tab[data-tab="suppliers"]')
         await page.wait_for_timeout(1100)

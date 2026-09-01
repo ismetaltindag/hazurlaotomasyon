@@ -380,6 +380,33 @@
       <p class="card-note" data-slot="status"></p>
     </section>
 
+    <!-- Menü Excel'inden içe aktarma. İki adım: ÖNİZLE hiçbir şey yazmaz
+         ama raporu aynen üretir (`menu_import.apply(commit=False)`), sonra
+         UYGULA yazar. Kuru çalıştırma ile gerçek çalıştırma arasında mantık
+         farkı yok; olsaydı önizleme yanıltıcı olurdu.
+
+         Var olan reçete yeniden aktarılırsa satırları silinip yeniden
+         yazılıyor: Excel'den çıkarılan bir malzemenin veritabanında kalması
+         maliyeti sessizce şişirirdi. -->
+    <section class="card" data-card="recipe-import">
+      <div class="card-head">
+        <h2 class="card-title">Excel ile içe aktar</h2>
+        <p class="card-note">
+          Menü/reçete Excel'i (.xlsx). Önce önizleyin: ne yazılacağı ve
+          <strong>neyin eşleşmediği</strong> gösterilir, hiçbir şey değişmez.
+        </p>
+      </div>
+      <div class="card-body">
+        <div class="cleanup-controls">
+          <input type="file" id="import-file" accept=".xlsx,.xlsm" class="curation-input file">
+          <button type="button" id="import-preview" class="ghost-btn small">Önizle</button>
+          <button type="button" id="import-apply" class="primary-btn small" disabled>Uygula</button>
+        </div>
+        <p class="cleanup-summary" data-slot="summary"></p>
+        <div data-slot="detail"></div>
+      </div>
+    </section>
+
     <section class="card" data-card="recipe-list">
       <div class="card-head">
         <h2 class="card-title">Porsiyon maliyetleri</h2>

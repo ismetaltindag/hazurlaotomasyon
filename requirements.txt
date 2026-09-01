@@ -10,6 +10,8 @@
 
 # --- Web / bot ---
 fastapi==0.115.6
+# Panelden Excel yüklemek için (FastAPI'nin UploadFile'ı bunu istiyor).
+python-multipart==0.0.20
 uvicorn[standard]==0.34.0
 python-telegram-bot[webhooks]==21.9
 

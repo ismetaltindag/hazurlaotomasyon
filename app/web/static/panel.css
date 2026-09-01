@@ -992,3 +992,4 @@ body.drawer-open { overflow: hidden; }
   width: 120px;
 }
 .curation-select.narrow { max-width: 130px; }
+.curation-input.file { text-align: left; width: auto; max-width: 340px; padding: 4px 6px; }
