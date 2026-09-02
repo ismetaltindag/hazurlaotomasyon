@@ -1419,3 +1419,81 @@ def _health_block(
             }
         )
     return {"items": items, "count": len(items)}
+
+
+# --------------------------------------------------------------------------- #
+# Cari hesap
+# --------------------------------------------------------------------------- #
+
+
+def _ledger_row(row) -> dict:
+    return {
+        "supplier_id": row.supplier_id,
+        "name": row.name,
+        "opening": _money(row.opening, dash=True),
+        "opening_date": row.opening_date.strftime("%Y-%m-%d") if row.opening_date else None,
+        "purchases": _money(row.purchases),
+        "purchase_count": row.purchase_count,
+        "paid": _money(row.paid),
+        "payment_count": row.payment_count,
+        "balance": _money(row.balance),
+        "settled": _money(row.settled_purchases),
+        "last_payment_on": (
+            row.last_payment_on.strftime("%d.%m.%Y") if row.last_payment_on else None
+        ),
+        "last_purchase_on": (
+            row.last_purchase_on.strftime("%d.%m.%Y") if row.last_purchase_on else None
+        ),
+        # Bakiyenin yaninda tasinan uyari: kullanici neyi bilmedigini bilmeli.
+        "note": row.confidence_note,
+        "opening_missing": row.opening_missing,
+        "never_paid": row.never_paid,
+        "stale": row.is_stale(),
+        "duplicate_suspects": row.duplicate_suspects,
+    }
+
+
+async def build_ledger(session: AsyncSession) -> dict:
+    """Cari sekmesi — tedarikci borclari, borca gore azalan."""
+    from app.services import ledger
+
+    summary = await ledger.summary(session)
+    return {
+        "total_debt": _money(summary.total_debt),
+        "total_credit": _money(summary.total_credit),
+        "suppliers_with_debt": summary.suppliers_with_debt,
+        "opening_missing_count": summary.opening_missing_count,
+        "never_paid_count": summary.never_paid_count,
+        "stale_count": len(summary.stale()),
+        "rows": [_ledger_row(r) for r in summary.rows],
+    }
+
+
+async def build_ledger_detail(session: AsyncSession, supplier_id: int) -> dict:
+    """Tek tedarikcinin ekstresi: bakiye + veresiye alislar + odemeler."""
+    from app.services import ledger
+
+    balance, purchases, payments = await ledger.detail(session, supplier_id)
+    return {
+        "balance": _ledger_row(balance),
+        "purchases": [
+            {
+                "receipt_id": p.receipt_id,
+                "date": p.doc_date.strftime("%d.%m.%Y") if p.doc_date else "—",
+                "document_number": p.document_number,
+                "total": _money(p.total),
+            }
+            for p in purchases
+        ],
+        "payments": [
+            {
+                "id": p.id,
+                "date": p.paid_on.strftime("%d.%m.%Y") if p.paid_on else "—",
+                "amount": _money(p.amount),
+                "method": rpt.PAYMENT_TR.get(p.method, "—") if p.method else "—",
+                "note": p.note,
+                "entered_by": p.entered_by,
+            }
+            for p in payments
+        ],
+    }

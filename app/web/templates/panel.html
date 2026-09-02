@@ -38,7 +38,7 @@
     <!-- Personel sekmesi yalnızca işletme sahibine görünür; JS sunucudan
          gelen 403'e göre gizliyor. Yetkiyi tarayıcıya sormuyoruz. -->
     <button type="button" class="tab" data-tab="staff" hidden>Personel</button>
-    <button type="button" class="tab" disabled title="Ödeme defteri eklendikten sonra">Cari</button>
+    <button type="button" class="tab" data-tab="ledger">Cari</button>
   </nav>
 
   <!-- Tek filtre satırı: altındaki her şeyi kapsar. -->
@@ -559,6 +559,77 @@
     </section>
 
   </div><!-- /Personel -->
+
+  <!-- Cari hesap. Bakiye SAKLANMIYOR, hareketlerden hesaplanıyor:
+       bakiye = açılış bakiyesi + veresiye alışlar − ödemeler.
+
+       Bu modülün başarısızlık biçimi çökmek değil, sessizce güncelliğini
+       yitirmek. Ödeme girilmezse bakiye yanlış olur ve DOĞRU GÖRÜNÜR. Bu
+       yüzden her satır neyin bilinmediğini de taşıyor (açılış girilmedi /
+       hiç ödeme girilmedi / mükerrer şüphesi). -->
+  <div class="tab-panel" data-tab-panel="ledger" hidden>
+
+    <section class="card" data-card="ledger-total">
+      <div class="card-head">
+        <h2 class="card-title">Cari durum</h2>
+        <p class="card-note" data-slot="note"></p>
+      </div>
+      <div class="card-body">
+        <div class="tiles" data-slot="tiles"></div>
+      </div>
+    </section>
+
+    <section class="card" data-card="ledger-list">
+      <div class="card-head">
+        <h2 class="card-title">Tedarikçi bakiyeleri</h2>
+        <p class="card-note">Satıra tıklayın: ekstre, ödeme girişi ve açılış bakiyesi açılır.</p>
+      </div>
+      <div class="card-body">
+        <p class="cleanup-summary" data-slot="summary"></p>
+        <div class="table-scroll" data-slot="table"></div>
+      </div>
+    </section>
+
+    <!-- Ekstre + giriş. Tek tedarikçi seçilince açılır; bakiyenin nasıl
+         oluştuğu görülmeden ödeme girilmesin diye aynı kartta. -->
+    <section class="card" data-card="ledger-detail" hidden>
+      <div class="card-head">
+        <h2 class="card-title" data-slot="title">Ekstre</h2>
+        <p class="card-note" data-slot="note"></p>
+      </div>
+      <div class="card-body">
+        <div class="cleanup-controls">
+          <label class="cleanup-label" for="pay-amount">Ödeme</label>
+          <input type="text" id="pay-amount" class="curation-input narrow"
+                 placeholder="Tutar" inputmode="decimal" autocomplete="off">
+          <input type="date" id="pay-date" class="cleanup-date">
+          <select id="pay-method" class="curation-select narrow"></select>
+          <input type="text" id="pay-note" class="curation-input" placeholder="Not (isteğe bağlı)">
+          <button type="button" id="pay-save" class="primary-btn small">Ödeme ekle</button>
+        </div>
+
+        <details class="cleanup-danger" data-slot="opening-box">
+          <summary>Açılış bakiyesi</summary>
+          <p class="card-note">
+            "Şu tarihte şu kadar borcum vardı." Bu tarihten <strong>önceki</strong>
+            fatura ve ödemeler bu tutarın içinde sayılır, tekrar toplanmaz.
+            Borç yoksa 0 yazın — boş bırakmak "girilmedi" demektir.
+          </p>
+          <div class="cleanup-controls">
+            <input type="text" id="opening-amount" class="curation-input narrow"
+                   placeholder="Tutar" inputmode="decimal" autocomplete="off">
+            <input type="date" id="opening-date" class="cleanup-date">
+            <input type="text" id="opening-note" class="curation-input" placeholder="Not (ör. defterden)">
+            <button type="button" id="opening-save" class="danger-btn">Kaydet</button>
+          </div>
+        </details>
+
+        <p class="cleanup-summary" data-slot="summary"></p>
+        <div class="table-scroll" data-slot="statement"></div>
+      </div>
+    </section>
+
+  </div><!-- /Cari -->
 
   </main>
 

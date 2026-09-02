@@ -29,6 +29,7 @@ from app.db.session import SessionLocal
 from app.services import bookkeeping
 from app.services import expense as svc
 from app.services import income
+from app.services import ledger
 from app.services import recipe as costing
 from app.services import recipe_input
 from app.services import supplier_registry as registry
@@ -63,6 +64,8 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if person.role in {Role.admin, Role.manager}:
         text += "\n\n/rapor — onaylanmış giderlerin özeti ve Excel dosyası."
         text += "\n/muhasebe — muhasebeciye gidecek aylık paket (PDF + Excel)"
+        text += "\n/cari — tedarikçi borçları ve bakiyeler"
+        text += "\n/odeme — ödeme kaydet, ör. /odeme GÜRMAR 5000"
         text += "\n/tedarikci — karar bekleyen tedarikçi soruları"
         text += "\n/recete — tabak ve kokteyl maliyetleri"
         text += "\n/receteekle — reçete gir veya güncelle"
@@ -821,6 +824,130 @@ async def _notify_uploader(context, session, receipt, text) -> None:
         logger.warning("Personele mesaj gönderilemedi")
 
 
+def _supplier_choice_text(query: str, match) -> str:
+    """Tedarikçi seçilemedi — tahmin etmek yerine adayları yaz.
+
+    Yanlış tedarikçiye girilen ödeme **iki** bakiyeyi bozar (birinde eksik,
+    diğerinde fazla) ve fark edilmesi aylar sürer. Bu yüzden belirsizlikte
+    hiçbir şey kaydedilmiyor.
+    """
+    if not match.candidates:
+        return (
+            f"'{query}' ile eşleşen tedarikçi bulunamadı.\n"
+            "Tam adı panelden Tedarikçiler sekmesinde görebilirsiniz."
+        )
+    lines = [f"'{query}' birden fazla tedarikçiyle eşleşiyor — hangisi?"]
+    for supplier in match.candidates:
+        lines.append(f"  • {supplier.name}")
+    lines.append("\nDaha uzun yazın, ör. adın ilk iki kelimesi.")
+    return "\n".join(lines)
+
+
+async def cari(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Cari durum: `/cari` (tümü) ya da `/cari <tedarikçi>` (tek ekstre)."""
+    async with SessionLocal() as session:
+        person = await svc.get_active_personnel(session, update.effective_user.id)
+        if not person:
+            await update.message.reply_text(UNAUTHORIZED)
+            return
+        if person.role not in {Role.admin, Role.manager}:
+            await update.message.reply_text(ONLY_MANAGERS)
+            return
+
+        query = " ".join(context.args or []).strip()
+        if not query:
+            summary = await ledger.summary(session)
+            await update.message.reply_text(
+                ledger.summary_text(summary), parse_mode="Markdown"
+            )
+            return
+
+        try:
+            match = await ledger.find_supplier(session, query)
+        except ValueError as exc:
+            await update.message.reply_text(str(exc))
+            return
+
+        if match.exact is None:
+            await update.message.reply_text(_supplier_choice_text(query, match))
+            return
+
+        balance, _purchases, payments = await ledger.detail(session, match.exact.id)
+        text = ledger.balance_text(balance)
+        if payments:
+            text += "\n\nSon ödemeler:"
+            for row in payments[:5]:
+                gun = f"{row.paid_on:%d.%m.%Y}" if row.paid_on else "?"
+                text += f"\n  {gun} — {rpt.money(row.amount)}"
+        await update.message.reply_text(text, parse_mode="Markdown")
+
+
+async def odeme(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Tedarikçiye yapılan ödemeyi kaydeder.
+
+        /odeme GÜRMAR 5000
+        /odeme GÜRMAR 5000 12.08.2026
+
+    Tek satır olması bilinçli: bu modülün gerçek riski kod değil, **ödemeyi
+    girme alışkanlığı**. Adım adım soran bir akış akşam servisinde terk edilir
+    ve girilmeyen ödeme bakiyeyi yanlış ama güvenilir görünümlü yapar.
+    """
+    async with SessionLocal() as session:
+        person = await svc.get_active_personnel(session, update.effective_user.id)
+        if not person:
+            await update.message.reply_text(UNAUTHORIZED)
+            return
+        if person.role not in {Role.admin, Role.manager}:
+            await update.message.reply_text(ONLY_MANAGERS)
+            return
+
+        args = list(context.args or [])
+        if len(args) < 2:
+            await update.message.reply_text(
+                "Kullanım: /odeme <tedarikçi> <tutar> [tarih]\n"
+                "Örnek: /odeme GÜRMAR 5000\n"
+                "Örnek: /odeme GÜRMAR 5000 12.08.2026\n\n"
+                "Bakiyeler için: /cari"
+            )
+            return
+
+        # Son parça tarih gibi görünüyorsa tarih say, değilse adın parçası.
+        gun = None
+        if len(args) >= 3 and any(ch in args[-1] for ch in ".-/"):
+            gun = args[-1]
+            args = args[:-1]
+
+        amount_text = args[-1]
+        name = " ".join(args[:-1]).strip()
+
+        try:
+            match = await ledger.find_supplier(session, name)
+        except ValueError as exc:
+            await update.message.reply_text(str(exc))
+            return
+        if match.exact is None:
+            await update.message.reply_text(_supplier_choice_text(name, match))
+            return
+
+        try:
+            await ledger.add_payment(
+                session,
+                supplier_id=match.exact.id,
+                amount=amount_text,
+                actor=person,
+                paid_on=gun,
+            )
+        except ValueError as exc:
+            await update.message.reply_text(f"Ödeme kaydedilmedi: {exc}")
+            return
+
+        balance, _purchases, _payments = await ledger.detail(session, match.exact.id)
+        await update.message.reply_text(
+            "Ödeme kaydedildi.\n\n" + ledger.balance_text(balance),
+            parse_mode="Markdown",
+        )
+
+
 async def tedarikci(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Karar bekleyen tedarikçi sorularını listeler.
 
@@ -1034,6 +1161,8 @@ def register(application) -> None:
     application.add_handler(CommandHandler("muhasebe", muhasebe))
     application.add_handler(CommandHandler("gunsonu", gunsonu))
     application.add_handler(CommandHandler("iptal", iptal))
+    application.add_handler(CommandHandler("cari", cari))
+    application.add_handler(CommandHandler("odeme", odeme))
     application.add_handler(CommandHandler("tedarikci", tedarikci))
     application.add_handler(CommandHandler("recete", recete))
     application.add_handler(CommandHandler("receteekle", receteekle))

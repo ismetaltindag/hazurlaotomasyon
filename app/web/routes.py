@@ -21,6 +21,7 @@ from app.config import settings
 from app.core.enums import MergeStatus, PaymentMethod, ReceiptStatus, Role
 from app.db.models import (
     ExpenseRecord,
+    Payment,
     Personnel,
     Receipt,
     SupplierMergeSuggestion,
@@ -30,6 +31,7 @@ from app.services import archive
 from app.services import bulk_import
 from app.services import curation
 from app.services import expense as svc
+from app.services import ledger
 from app.services import menu_import
 from app.services import report as rpt
 from app.services import staff
@@ -1128,6 +1130,142 @@ async def decide_receipt(
         {"ok": True, "status": receipt.status.value, "note": note},
         headers={"Cache-Control": "no-store"},
     )
+
+
+# --------------------------------------------------------------------------- #
+# Cari hesap (yönetici + işletme sahibi)
+# --------------------------------------------------------------------------- #
+# Ödeme girişi personelde DEĞİL: bakiyeyi değiştiren bir işlem ve yanlış
+# tedarikçiye girilen ödeme iki bakiyeyi birden bozar. Okuma da aynı kapıdan
+# geçiyor — borç bilgisi ticari olarak hassas.
+
+
+@router.get("/api/cari")
+async def ledger_list(
+    session: AsyncSession = Depends(get_session),
+    user: auth.PanelUser = Depends(auth.require_api_user),
+) -> JSONResponse:
+    """Tüm tedarikçilerin cari durumu."""
+    await _acting_personnel(session, user)
+    return JSONResponse(
+        await api.build_ledger(session), headers={"Cache-Control": "no-store"}
+    )
+
+
+@router.get("/api/cari/{supplier_id}")
+async def ledger_detail(
+    supplier_id: int,
+    session: AsyncSession = Depends(get_session),
+    user: auth.PanelUser = Depends(auth.require_api_user),
+) -> JSONResponse:
+    """Tek tedarikçinin ekstresi — bakiyenin nasıl oluştuğu."""
+    await _acting_personnel(session, user)
+    try:
+        payload = await api.build_ledger_detail(session, supplier_id)
+    except ValueError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=404)
+    return JSONResponse(payload, headers={"Cache-Control": "no-store"})
+
+
+@router.post("/api/cari/odeme")
+async def ledger_add_payment(
+    request: Request,
+    session: AsyncSession = Depends(get_session),
+    user: auth.PanelUser = Depends(auth.require_api_user),
+) -> JSONResponse:
+    """Ödeme kaydeder. Bakiye saklanmıyor, hareketlerden türetiliyor."""
+    person = await _acting_personnel(session, user)
+    body = await request.json()
+
+    try:
+        supplier_id = int(body.get("supplier_id") or 0)
+    except (TypeError, ValueError):
+        supplier_id = 0
+    if supplier_id <= 0:
+        return JSONResponse({"error": "Tedarikçi seçilmedi."}, status_code=400)
+
+    method = None
+    raw_method = str(body.get("method") or "").strip()
+    if raw_method:
+        try:
+            method = PaymentMethod(raw_method)
+        except ValueError:
+            return JSONResponse({"error": "Ödeme şekli geçersiz."}, status_code=400)
+
+    try:
+        await ledger.add_payment(
+            session,
+            supplier_id=supplier_id,
+            amount=body.get("amount"),
+            actor=person,
+            paid_on=body.get("paid_on"),
+            method=method,
+            note=body.get("note"),
+        )
+    except ValueError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+
+    payload = await api.build_ledger_detail(session, supplier_id)
+    payload["ok"] = True
+    payload["message"] = "Ödeme kaydedildi."
+    return JSONResponse(payload)
+
+
+@router.post("/api/cari/odeme/{payment_id}/sil")
+async def ledger_delete_payment(
+    payment_id: int,
+    session: AsyncSession = Depends(get_session),
+    user: auth.PanelUser = Depends(auth.require_api_user),
+) -> JSONResponse:
+    """Yanlış girilen ödemeyi siler.
+
+    Satır gerçekten siliniyor; kaybolan bilgi yok çünkü denetim kaydı silinen
+    ödemenin tamamını `old_value` içinde tutuyor (bkz. services/ledger.py).
+    """
+    person = await _require_admin(session, user)
+    payment = await session.get(Payment, payment_id)
+    supplier_id = payment.supplier_id if payment else None
+    try:
+        message = await ledger.delete_payment(session, payment_id, actor=person)
+    except ValueError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=404)
+
+    payload = await api.build_ledger_detail(session, supplier_id)
+    payload["ok"] = True
+    payload["message"] = message
+    return JSONResponse(payload)
+
+
+@router.post("/api/cari/{supplier_id}/acilis")
+async def ledger_opening_balance(
+    supplier_id: int,
+    request: Request,
+    session: AsyncSession = Depends(get_session),
+    user: auth.PanelUser = Depends(auth.require_api_user),
+) -> JSONResponse:
+    """Açılış bakiyesi yazar: "şu tarihte şu kadar borcum vardı".
+
+    Tarih zorunlu ve hesabın merkezinde: o tarihten önceki fatura ve ödemeler
+    bakiyenin içinde sayılıp tekrar toplanmıyor.
+    """
+    person = await _require_admin(session, user)
+    body = await request.json()
+    try:
+        await ledger.set_opening_balance(
+            session,
+            supplier_id,
+            amount=body.get("amount"),
+            actor=person,
+            as_of=body.get("as_of"),
+            note=body.get("note"),
+        )
+    except ValueError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+
+    payload = await api.build_ledger_detail(session, supplier_id)
+    payload["ok"] = True
+    payload["message"] = "Açılış bakiyesi kaydedildi."
+    return JSONResponse(payload)
 
 
 def _escape(text: str) -> str:

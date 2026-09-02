@@ -115,6 +115,26 @@ class Supplier(Base, TimestampMixin):
     default_category_id: Mapped[int | None] = mapped_column(
         ForeignKey("categories.id")
     )
+
+    # --- Açılış bakiyesi (cari) ---
+    # Sistem sıfırdan başladı; tedarikçilere sistemden önceki borç burada.
+    #
+    # **None ile 0 aynı şey DEĞİL.** None = "hiç girilmedi", 0 = "borcu yoktu".
+    # İkisini karıştırmak, girilmemiş bir bakiyeyi sıfır sayıp eksik borç
+    # göstermek olur — bu projedeki "sessiz sıfır yok" kuralının tam konusu.
+    opening_balance: Mapped[float | None] = mapped_column(Numeric(14, 2))
+    # Bakiyenin geçerli olduğu tarih. Bu tarihten ÖNCEKİ alış ve ödemeler
+    # bakiyenin içinde sayılır, tekrar toplanmaz (bkz. services/ledger.py).
+    opening_balance_date: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True)
+    )
+    opening_balance_by_id: Mapped[int | None] = mapped_column(
+        ForeignKey("personnel.id")
+    )
+    opening_balance_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True)
+    )
+    opening_balance_note: Mapped[str | None] = mapped_column(String(255))
     common_payment_method: Mapped[PaymentMethod | None] = mapped_column(
         Enum(PaymentMethod)
     )
@@ -466,6 +486,42 @@ class RecipeItem(Base, TimestampMixin):
     # Fire/zayiat yüzdesi: 100 gr soğanın 10 gr'ı kabuk. 10 -> maliyet %10 artar.
     waste_percent: Mapped[float] = mapped_column(Numeric(5, 2), default=0)
     note: Mapped[str | None] = mapped_column(String(160))
+
+
+class Payment(Base, TimestampMixin):
+    """Tedarikçiye yapılan ödeme — cari bakiyenin eksi tarafı.
+
+    **Ödeme belirli bir faturaya bağlanmıyor.** Türkiye'de tedarikçiyle
+    çalışma şekli bu: ay içinde alınır, toplu ödenir. Her ödemede fatura
+    seçmek zorunlu olsa giriş sürtünmesi artardı ve bu modülün gerçek riski
+    kod değil, **ödemeyi girme alışkanlığı** — girilmeyen ödeme bakiyeyi
+    yanlış ama güvenilir görünümlü yapar.
+
+    Kaybedilen bir şey yok: "hangi fatura ödenmedi" sorusu, ödemeleri en eski
+    faturadan başlayarak (FIFO) okuma anında dağıtarak türetilebilir. Yani
+    yaşlandırma sonradan, veri modeli değişmeden açılabilir.
+    """
+
+    __tablename__ = "payments"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    supplier_id: Mapped[int] = mapped_column(
+        ForeignKey("suppliers.id"), index=True
+    )
+
+    amount: Mapped[float] = mapped_column(Numeric(14, 2))
+    # Ödemenin YAPILDIĞI tarih — kaydın girildiği tarih değil. İkisi aynı
+    # olmuyor: akşam verilen para ertesi gün giriliyor ve bakiye tarihi
+    # yanlış olursa aylık mutabakat tutmaz.
+    paid_on: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
+    # Nakit / havale / kart. `credit` ve `unpaid` burada anlamsız: bir ödemeyi
+    # "veresiye" yapmak diye bir şey yok.
+    method: Mapped[PaymentMethod | None] = mapped_column(Enum(PaymentMethod))
+    note: Mapped[str | None] = mapped_column(String(255))
+
+    entered_by_id: Mapped[int | None] = mapped_column(ForeignKey("personnel.id"))
+
+    supplier: Mapped["Supplier"] = relationship()
 
 
 class AuditLog(Base):

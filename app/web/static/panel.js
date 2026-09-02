@@ -30,6 +30,8 @@ const state = {
   curation: null,       // Düzeltme kuyruğu (kategori + malzeme)
   recipeImport: null,   // Excel içe aktarma durumu
   staff: null,          // Personel listesi (yalnızca admin)
+  ledger: null,         // Cari: tedarikçi bakiyeleri
+  ledgerDetail: null,   // Açık ekstre (tek tedarikçi)
   // Özet'ten inilen kova: {key, label, ids}. Boşsa kuyruk tam görünür.
   inboxFilter: null,
   // Dönem düğmeleri sunucunun listesiyle bir kez hizalanır.
@@ -47,7 +49,7 @@ const state = {
 // Dönem seçicisi bu sekmelerde anlamsız: sayıları mutlak ya da dönemden
 // bağımsız. Filtre çubuğunu göstermek "bu sayı seçili döneme ait" yanılgısı
 // üretirdi.
-const PERIODLESS_TABS = ['dashboard', 'staff'];
+const PERIODLESS_TABS = ['dashboard', 'staff', 'ledger'];
 
 // Sekme -> (endpoint, state alanı). Yeni modül eklemek buraya bir satır.
 const TABS = {
@@ -58,6 +60,7 @@ const TABS = {
   recipes: { url: '/panel/api/receteler', key: 'recipes' },
   incomes: { url: '/panel/api/gelirler', key: 'incomes' },
   staff: { url: '/panel/api/personel', key: 'staff', periodless: true },
+  ledger: { url: '/panel/api/cari', key: 'ledger', periodless: true },
 };
 
 /* --------------------------------------------------------------------- */
@@ -2634,6 +2637,336 @@ async function refreshAll() {
   await Promise.all(jobs);
 }
 
+
+/* --------------------------------------------------------------------- */
+/* Cari hesap                                                             */
+/* --------------------------------------------------------------------- */
+/* Bakiye saklanmıyor, hareketlerden hesaplanıyor:
+     bakiye = açılış bakiyesi + veresiye alışlar − ödemeler
+
+   Bu modülün başarısızlık biçimi çökmek değil, sessizce güncelliğini
+   yitirmek: ödeme girilmezse bakiye yanlış olur ve DOĞRU GÖRÜNÜR. Bu yüzden
+   her satır neyin bilinmediğini de taşıyor ve uyarı tutarın yanında duruyor,
+   dipnotta değil. */
+
+function ledgerTile(label, value, note) {
+  const tile = h('div', 'tile');
+  tile.appendChild(h('p', 'tile-label', label));
+  tile.appendChild(h('p', 'tile-value', value));
+  if (note) tile.appendChild(h('p', 'tile-label', note));
+  return tile;
+}
+
+function renderLedger(data) {
+  state.ledger = data;
+
+  const note = document.querySelector('[data-card="ledger-total"] [data-slot="note"]');
+  note.textContent =
+    'Borç = açılış bakiyesi + veresiye alışlar − ödemeler. ' +
+    'Nakit ve kartla alınanlar borç yaratmaz.';
+
+  const tiles = cardSlot('ledger-total', 'tiles');
+  clear(tiles);
+  tiles.appendChild(
+    ledgerTile('Toplam borç', data.total_debt.text, data.suppliers_with_debt + ' tedarikçi')
+  );
+  if (data.total_credit.value > 0) {
+    /* Alacak borçla netleştirilmiyor: bir tedarikçiye fazla ödeyip diğerine
+       borçlu olmak "borcum yok" demek değil. */
+    tiles.appendChild(ledgerTile('Fazla ödeme', data.total_credit.text, 'alacak'));
+  }
+  if (data.opening_missing_count) {
+    tiles.appendChild(
+      ledgerTile('Açılış eksik', String(data.opening_missing_count),
+        'bu bakiyeler gerçek borcu göstermiyor')
+    );
+  }
+  if (data.never_paid_count) {
+    tiles.appendChild(
+      ledgerTile('Hiç ödeme girilmemiş', String(data.never_paid_count), 'borcu olan tedarikçi')
+    );
+  }
+
+  const summary = document.querySelector('[data-card="ledger-list"] [data-slot="summary"]');
+  summary.className = 'cleanup-summary';
+  const table = cardSlot('ledger-list', 'table');
+  clear(table);
+
+  if (!data.rows.length) {
+    summary.textContent =
+      'Cari hesapta hareket yok. Veresiye alış onaylandığında ve ödeme ' +
+      'girildiğinde burada görünecek.';
+    return;
+  }
+  summary.textContent =
+    data.rows.length + ' tedarikçi' +
+    (data.stale_count ? ' · ' + data.stale_count + ' tanesinde uzun süredir ödeme girilmemiş' : '');
+
+  table.appendChild(
+    buildTable(
+      [
+        { title: 'Tedarikçi', render: (r) => r.name },
+        { title: 'Açılış', num: true, render: (r) => r.opening.text },
+        { title: 'Veresiye alış', num: true, render: (r) => r.purchases.text },
+        { title: 'Ödeme', num: true, render: (r) => r.paid.text },
+        { title: 'Bakiye', num: true, render: (r) => r.balance.text },
+        { title: 'Son ödeme', render: (r) => r.last_payment_on || '—' },
+        /* Uyarı sütunu bilerek tablonun içinde: dipnota konan uyarı
+           okunmuyor, tutarın yanındaki okunuyor. */
+        { title: 'Durum', render: (r) => r.note || '' },
+      ],
+      data.rows,
+      [
+        { text: 'Toplam' },
+        { text: '', num: true },
+        { text: '', num: true },
+        { text: '', num: true },
+        { text: data.total_debt.text, num: true },
+        { text: '' },
+        { text: '' },
+      ],
+      (row) => loadLedgerDetail(row.supplier_id)
+    )
+  );
+}
+
+async function loadLedgerDetail(supplierId) {
+  const card = document.querySelector('[data-card="ledger-detail"]');
+  try {
+    const response = await fetch('/panel/api/cari/' + supplierId, {
+      headers: { Accept: 'application/json' },
+    });
+    if (!response.ok) throw new Error('HTTP ' + response.status);
+    renderLedgerDetail(await response.json());
+    card.hidden = false;
+    card.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  } catch (error) {
+    showError('Ekstre alınamadı: ' + error.message);
+  }
+}
+
+function renderLedgerDetail(data) {
+  state.ledgerDetail = data;
+  const balance = data.balance;
+
+  document.querySelector('[data-card="ledger-detail"] [data-slot="title"]').textContent =
+    balance.name;
+
+  const note = document.querySelector('[data-card="ledger-detail"] [data-slot="note"]');
+  let text = 'Bakiye ' + balance.balance.text;
+  if (balance.opening.value !== null) {
+    text += ' · açılış ' + balance.opening.text +
+      (balance.opening_date ? ' (' + balance.opening_date + ')' : '');
+  }
+  note.textContent = text;
+
+  const summary = document.querySelector('[data-card="ledger-detail"] [data-slot="summary"]');
+  if (balance.note) {
+    summary.className = 'cleanup-summary is-error';
+    summary.textContent = '⚠️ ' + balance.note +
+      (balance.opening_missing
+        ? ' — bu tutar yalnızca sisteme girmiş alışları yansıtıyor, sistemden önceki borç dahil değil.'
+        : '');
+  } else {
+    summary.className = 'cleanup-summary';
+    summary.textContent = '';
+  }
+
+  /* Ödeme şekli seçicisi: "veresiye" ve "ödenmedi" YOK. Bir ödemeyi veresiye
+     yapmak diye bir şey olmadığı için sunucu da reddediyor; seçeneği hiç
+     göstermemek reddedilen bir tıklamadan iyi. */
+  const method = document.getElementById('pay-method');
+  if (method && !method.options.length) {
+    [
+      ['', 'Ödeme şekli'],
+      ['cash', 'Nakit'],
+      ['bank_transfer', 'Banka'],
+      ['business_card', 'İşletme kartı'],
+      ['personal_card', 'Kişisel kart'],
+      ['other', 'Diğer'],
+    ].forEach(([value, label]) => {
+      const option = h('option', null, label);
+      option.value = value;
+      method.appendChild(option);
+    });
+  }
+
+  /* Açılış bakiyesi zaten girilmişse bölüm kapalı kalsın ama mevcut değer
+     görünsün: üstüne yazmak isteyen bilerek yazsın. */
+  const box = document.querySelector('[data-card="ledger-detail"] [data-slot="opening-box"]');
+  if (box) {
+    const openSummary = box.querySelector('summary');
+    openSummary.textContent = balance.opening.value === null
+      ? 'Açılış bakiyesi — GİRİLMEDİ'
+      : 'Açılış bakiyesi: ' + balance.opening.text +
+        (balance.opening_date ? ' (' + balance.opening_date + ')' : '');
+    if (balance.opening.value === null) box.open = true;
+  }
+
+  /* Ekstre: alışlar ve ödemeler tek zaman çizgisinde. Ayrı iki tablo,
+     "bu ödeme hangi faturadan sonra geldi" sorusunu okunmaz yapıyordu. */
+  const rows = [];
+  data.purchases.forEach((p) => {
+    rows.push({
+      date: p.date,
+      kind: 'Veresiye alış',
+      detail: 'Fiş #' + p.receipt_id + (p.document_number ? ' · ' + p.document_number : ''),
+      debit: p.total.text,
+      credit: '',
+      id: null,
+    });
+  });
+  data.payments.forEach((p) => {
+    rows.push({
+      date: p.date,
+      kind: 'Ödeme',
+      detail: p.method + (p.note ? ' · ' + p.note : '') +
+        (p.entered_by ? ' · ' + p.entered_by : ''),
+      debit: '',
+      credit: p.amount.text,
+      id: p.id,
+    });
+  });
+
+  const statement = cardSlot('ledger-detail', 'statement');
+  clear(statement);
+  if (!rows.length) {
+    statement.appendChild(
+      h('p', 'card-note', 'Bu tedarikçide veresiye alış ya da ödeme kaydı yok.')
+    );
+    return;
+  }
+
+  statement.appendChild(
+    buildTable(
+      [
+        { title: 'Tarih', render: (r) => r.date },
+        { title: 'Hareket', render: (r) => r.kind },
+        { title: 'Ayrıntı', render: (r) => r.detail },
+        { title: 'Borç', num: true, render: (r) => r.debit },
+        { title: 'Ödeme', num: true, render: (r) => r.credit },
+      ],
+      rows,
+      /* "Bakiye" YAZMIYOR: bunlar kolon toplamları (borç ve ödeme), bakiye
+         ise ikisinin farkı artı açılış. Yanlış etiketlenmiş bir para sayısı
+         bu projede kaçındığımız şeyin ta kendisi. */
+      [
+        { text: 'Toplam' },
+        { text: '' },
+        { text: '' },
+        { text: balance.purchases.text, num: true },
+        { text: balance.paid.text, num: true },
+      ]
+    )
+  );
+
+  /* Ödeme silme: yalnızca ödemelerde ve ayrı bir satır listesi olarak.
+     Tablo satırına gömülü bir çöp kutusu yanlışlıkla tıklanıyor. */
+  if (data.payments.length) {
+    const list = h('div', 'kv-list');
+    data.payments.forEach((p) => {
+      const line = h('div', 'kv-row');
+      line.appendChild(h('span', 'kv-label', p.date + ' — ' + p.amount.text));
+      const remove = h('button', 'ghost-btn small', 'Sil');
+      remove.type = 'button';
+      remove.addEventListener('click', () => deletePayment(p.id, p.amount.text));
+      const value = h('span', 'kv-value');
+      value.appendChild(remove);
+      line.appendChild(value);
+      list.appendChild(line);
+    });
+    const wrap = h('details', 'cleanup-danger');
+    wrap.appendChild(h('summary', null, 'Yanlış girilen ödemeyi sil'));
+    wrap.appendChild(list);
+    statement.appendChild(wrap);
+  }
+}
+
+async function ledgerPost(url, body, button) {
+  const summary = document.querySelector('[data-card="ledger-detail"] [data-slot="summary"]');
+  if (button) button.disabled = true;
+  try {
+    const response = await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+      body: JSON.stringify(body),
+    });
+    const payload = await response.json();
+    if (!response.ok) {
+      summary.className = 'cleanup-summary is-error';
+      summary.textContent = payload.error || payload.detail || 'İşlem başarısız.';
+      return false;
+    }
+    renderLedgerDetail(payload);
+    summary.className = 'cleanup-summary is-done';
+    summary.textContent = payload.message || 'Kaydedildi.';
+    /* Liste ve toplamlar da tazelenir: bakiye türetildiği için tek doğru
+       kaynak sunucu, tarayıcıda toplam güncellemiyoruz. */
+    await load(state.period, 'ledger');
+    return true;
+  } catch (error) {
+    summary.className = 'cleanup-summary is-error';
+    summary.textContent = 'İşlem başarısız: ' + error.message;
+    return false;
+  } finally {
+    if (button) button.disabled = false;
+  }
+}
+
+function initLedger() {
+  const paySave = document.getElementById('pay-save');
+  if (paySave) {
+    paySave.addEventListener('click', async () => {
+      if (!state.ledgerDetail) return;
+      const amount = document.getElementById('pay-amount');
+      const ok = await ledgerPost(
+        '/panel/api/cari/odeme',
+        {
+          supplier_id: state.ledgerDetail.balance.supplier_id,
+          amount: amount.value,
+          paid_on: document.getElementById('pay-date').value,
+          method: document.getElementById('pay-method').value,
+          note: document.getElementById('pay-note').value,
+        },
+        paySave
+      );
+      if (ok) {
+        amount.value = '';
+        document.getElementById('pay-note').value = '';
+      }
+    });
+  }
+
+  const openingSave = document.getElementById('opening-save');
+  if (openingSave) {
+    openingSave.addEventListener('click', () => {
+      if (!state.ledgerDetail) return;
+      ledgerPost(
+        '/panel/api/cari/' + state.ledgerDetail.balance.supplier_id + '/acilis',
+        {
+          amount: document.getElementById('opening-amount').value,
+          as_of: document.getElementById('opening-date').value,
+          note: document.getElementById('opening-note').value,
+        },
+        openingSave
+      );
+    });
+  }
+}
+
+function deletePayment(paymentId, amountText) {
+  /* Onay soruluyor: ödeme silmek bakiyeyi yükseltir ve yanlış tıklanırsa
+     tedarikçiye ikinci kez ödeme yapılmasına yol açabilir. */
+  const summary = document.querySelector('[data-card="ledger-detail"] [data-slot="summary"]');
+  if (!window.confirm(amountText + ' tutarındaki ödeme silinsin mi? Bakiye artacak.')) {
+    summary.className = 'cleanup-summary';
+    summary.textContent = 'Silme iptal edildi.';
+    return;
+  }
+  ledgerPost('/panel/api/cari/odeme/' + paymentId + '/sil', {}, null);
+}
+
+
 const RENDERERS = {
   dashboard: renderDashboard,
   expenses: render,
@@ -2642,6 +2975,7 @@ const RENDERERS = {
   recipes: renderRecipes,
   incomes: renderIncomes,
   staff: renderStaff,
+  ledger: renderLedger,
 };
 
 function showError(message) {
@@ -2835,6 +3169,7 @@ async function boot() {
   initTabs();
   initViewToggles();
   initCleanup();
+  initLedger();
   initRecipeImport();
   initInvoiceImport();
   initStaff();
