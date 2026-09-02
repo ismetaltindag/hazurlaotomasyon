@@ -15,6 +15,7 @@ from telegram.ext import (
 )
 
 from app.bot import keyboards
+from app.bot import net
 from app.core.enums import MergeStatus, PaymentMethod, ReceiptStatus, Role
 from app.db.models import (
     DailyIncome,
@@ -292,16 +293,20 @@ async def on_document_or_photo(
         await _handle_income_document(update, context, person_id=person.id)
         return
 
-    # Dosyayı indir
-    if msg.photo:
-        tg_file = await msg.photo[-1].get_file()
-        mime_type = "image/jpeg"
-    else:  # document
-        doc = msg.document
-        tg_file = await doc.get_file()
-        mime_type = doc.mime_type or "application/octet-stream"
+    # Dosyayı indir — geçici ağ hatasında yeniden dener (bkz. app/bot/net.py).
+    # Burada tek bir zaman aşımı iki fişi sessizce kaybettirmişti.
+    try:
+        content, mime_type = await net.download(msg)
+    except net.TransferFailed:
+        logger.exception("Belge indirilemedi")
+        await msg.reply_text(
+            "Belgeye ulaşamadım — Telegram'a bağlanırken sorun oldu ve "
+            "birkaç deneme de yetmedi.\n\n"
+            "**Fiş kaydedilmedi.** Lütfen aynı fotoğrafı tekrar gönderin; "
+            "bu bir bağlantı sorunu, fişte değil."
+        )
+        return
 
-    content = bytes(await tg_file.download_as_bytearray())
     note = msg.caption
 
     # Kalite kontrolü (yalnızca görüntüde)
@@ -370,14 +375,13 @@ async def on_document_or_photo(
 
 
 async def _download(msg) -> tuple[bytes, str]:
-    if msg.photo:
-        tg_file = await msg.photo[-1].get_file()
-        mime_type = "image/jpeg"
-    else:
-        doc = msg.document
-        tg_file = await doc.get_file()
-        mime_type = doc.mime_type or "application/octet-stream"
-    return bytes(await tg_file.download_as_bytearray()), mime_type
+    """Tek indirme yolu — `net.download` yeniden denemeyi de yapıyor.
+
+    Bu sarmalayıcı duruyor çünkü gelir akışı (`/gunsonu`) onu çağırıyor; iki
+    yerde iki ayrı indirme mantığı, birinde yeniden deneme olup diğerinde
+    olmaması demekti (tam olarak bu durumdaydık).
+    """
+    return await net.download(msg)
 
 
 async def _handle_income_document(
@@ -385,7 +389,16 @@ async def _handle_income_document(
 ) -> None:
     """Gün sonu raporunu okuyup gelir taslağına çevirir."""
     msg = update.message
-    content, mime_type = await _download(msg)
+    try:
+        content, mime_type = await _download(msg)
+    except net.TransferFailed:
+        logger.exception("Z raporu indirilemedi")
+        await msg.reply_text(
+            "Z raporuna ulaşamadım — Telegram'a bağlanırken sorun oldu.\n\n"
+            "**Gün sonu kaydedilmedi.** /gunsonu yazıp fotoğrafı tekrar "
+            "gönderin."
+        )
+        return
 
     if mime_type.startswith("image/"):
         report = quality.check_image(content)
@@ -982,7 +995,40 @@ async def receteekle(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
     await update.message.reply_text("\n".join(text))
 
 
+async def on_error(update, context) -> None:
+    """Yakalanmayan her istisna buraya düşer.
+
+    Bunun kaydı yoktu ve sonucu şuydu: 2 Eylül'de indirme zaman aşımına
+    uğradığında python-telegram-bot "No error handlers are registered" yazıp
+    istisnayı yuttu, kullanıcı **hiçbir cevap almadı**. Fişini gönderip
+    sessizlikle karşılaşan biri, sistemin çalıştığını mı sanacağını yoksa
+    tekrar mı göndereceğini bilemez.
+
+    Kullanıcıya teknik ayrıntı verilmiyor (yığın izi kimseye yardım etmez) ama
+    **iki şey mutlaka söyleniyor**: kaydın oluşmadığı ve ne yapması gerektiği.
+    """
+    logger.exception(
+        "Yakalanmayan handler hatası", exc_info=context.error
+    )
+
+    message = getattr(update, "effective_message", None)
+    if message is None:
+        return  # bildirim gönderilecek bir sohbet yok (ör. callback dışı olay)
+
+    try:
+        await message.reply_text(
+            "Beklenmeyen bir hata oldu ve işlem yarıda kaldı.\n\n"
+            "**Kayıt oluşmadıysa** tekrar göndermeniz gerekiyor. Sorun "
+            "tekrarlarsa panelden kontrol edin: kayıt görünüyorsa gitmiştir."
+        )
+    except Exception:
+        # Bildirimin kendisi de patlayabilir (ağ hâlâ bozuksa). Sessiz kalmak
+        # burada kabul edilebilir; log satırı zaten yazıldı.
+        logger.warning("Hata bildirimi kullanıcıya iletilemedi")
+
+
 def register(application) -> None:
+    application.add_error_handler(on_error)
     application.add_handler(CommandHandler("start", start))
     application.add_handler(CommandHandler("rapor", rapor))
     application.add_handler(CommandHandler("muhasebe", muhasebe))
