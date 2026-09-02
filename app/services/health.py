@@ -74,7 +74,19 @@ async def duplicate_groups(session: AsyncSession) -> list[DuplicateGroup]:
     prod ise Postgres (`string_agg`, `::date`). Tek satırlık bir tasarruf için
     tanımı lehçeye bağlamak, veri sağlığı kartının yalnızca lokalde çalışması
     demekti.
+
+    **İptal ve reddedilmiş fişler sayılmıyor.** Bunlar karar verilmiş
+    kayıtlar: hiçbir toplama, fiyata ya da bakiyeye girmiyorlar. Sayıldıklarında
+    kullanıcı kendi çözdüğü mükerreri uyarı olarak görmeye devam ediyordu —
+    üretimde tam olarak bu oldu (aynı MİGROS faturasının kopyası iptal
+    edilmişti, aynı kuru temizleme faturası reddedilmişti, ikisi de hâlâ
+    "mükerrer şüphesi" diye rapor ediliyordu). Karar verilmiş bir şey için
+    uyarı üretmek, uyarıların tamamına olan güveni bitirir.
+
+    Onay bekleyenler DAHİL: henüz karar verilmemiş bir kopya onaylanabilir ve
+    o an gerçek bir mükerrer olur.
     """
+    decided_away = (ReceiptStatus.cancelled, ReceiptStatus.rejected)
     rows = (
         await session.execute(
             select(
@@ -83,6 +95,8 @@ async def duplicate_groups(session: AsyncSession) -> list[DuplicateGroup]:
                 ExpenseRecord.document_date,
                 ExpenseRecord.grand_total,
             )
+            .join(Receipt, Receipt.id == ExpenseRecord.receipt_id)
+            .where(Receipt.status.notin_(decided_away))
         )
     ).all()
 
