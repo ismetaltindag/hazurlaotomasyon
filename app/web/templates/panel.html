@@ -5,40 +5,42 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex, nofollow">
 <title>{{BUSINESS}} · İşletme Paneli</title>
-<link rel="stylesheet" href="/panel/static/panel.css">
+<link rel="stylesheet" href="/panel/static/panel.css?v=20260906-2">
 </head>
 <body>
 <div class="viz-root" id="app">
 
   <header class="topbar">
-    <div class="brand">
-      <span class="brand-mark" aria-hidden="true"></span>
-      <span class="brand-name">{{BUSINESS}}</span>
-      <!-- "Gider Paneli" değil: gelir tarafı da burada. -->
-      <span class="brand-sub">İşletme Paneli</span>
-    </div>
-    <div class="topbar-right">
-      <span class="whoami">{{USER_NAME}} · {{USER_ROLE}}</span>
-      <button type="button" id="theme-toggle" class="ghost-btn" aria-pressed="false">
-        <span id="theme-label">Koyu tema</span>
-      </button>
-      <a class="ghost-btn" href="/panel/cikis">Çıkış</a>
-    </div>
+    <div class="breadcrumb"><span>{{BUSINESS}}</span><span aria-hidden="true">/</span><strong id="page-crumb">Bugün Kontrol Et</strong></div>
+    <details class="user-menu"><summary><span class="user-avatar" aria-hidden="true">●</span>{{USER_NAME}}<span aria-hidden="true">⌄</span></summary><div class="user-menu-panel"><p>{{USER_ROLE}} · {{BUSINESS}}</p><button type="button" id="theme-toggle" class="ghost-btn" aria-pressed="false"><span id="theme-label">Koyu tema</span></button><a class="ghost-btn" href="/panel/cikis">Çıkış yap</a></div></details>
   </header>
 
   <!-- Modül sekmeleri: yol haritasındaki modüller geldikçe buraya bağlanır,
        sayfa kabuğu yeniden yazılmaz. -->
-  <nav class="tabs" aria-label="Modüller">
-    <button type="button" class="tab is-active" data-tab="dashboard" aria-current="page">Özet</button>
-    <button type="button" class="tab" data-tab="expenses">Giderler</button>
-    <button type="button" class="tab" data-tab="suppliers">Tedarikçiler</button>
-    <button type="button" class="tab" data-tab="products">Ürünler</button>
-    <button type="button" class="tab" data-tab="recipes">Reçeteler</button>
-    <button type="button" class="tab" data-tab="incomes">Gelirler</button>
-    <!-- Personel sekmesi yalnızca işletme sahibine görünür; JS sunucudan
-         gelen 403'e göre gizliyor. Yetkiyi tarayıcıya sormuyoruz. -->
-    <button type="button" class="tab" data-tab="staff" hidden>Personel</button>
-    <button type="button" class="tab" data-tab="ledger">Cari</button>
+  <button type="button" id="nav-toggle" class="ghost-btn mobile-menu" aria-controls="sidebar" aria-expanded="false">☰ Menü</button>
+  <button type="button" id="nav-backdrop" class="nav-backdrop" aria-label="Menüyü kapat" hidden></button>
+  <nav class="tabs sidebar" id="sidebar" aria-label="Ana menü">
+    <div class="sidebar-brand">Hazurla<span>İşletme: {{BUSINESS}}</span></div>
+    <button type="button" class="primary-btn" data-upload>+ Belge Ekle</button>
+    <span class="nav-caption">İŞLETMEN</span>
+    <button type="button" class="tab is-active" data-tab="dashboard" aria-current="page">Bugün Kontrol Et</button>
+    <button type="button" class="tab" data-tab="expenses">Belgeler</button>
+    <button type="button" class="tab" data-tab="price-changes">Fiyat Değişimleri</button>
+    <button type="button" class="tab" data-tab="ledger">Tedarikçiler</button>
+    <button type="button" class="tab" data-tab="month-end">Ay Sonu</button>
+    <div class="sidebar-bottom">
+    <details class="nav-tools"><summary>Diğer Araçlar</summary>
+      <button type="button" class="tab" data-tab="suppliers">Tedarikçi alış analizi</button>
+      <button type="button" class="tab" data-tab="products">Ürün birim fiyatları</button>
+      <button type="button" class="tab" data-tab="recipes">Reçeteler</button>
+      <button type="button" class="tab" data-tab="incomes">Gelirler</button>
+    </details>
+    <details class="nav-tools"><summary>Ayarlar</summary>
+      <button type="button" class="tab" data-tab="staff" hidden>Personel ve yetkiler</button>
+      <p class="card-note">Yetkileri işletme sahibi yönetir. Tema tercihini üst çubuktan değiştirebilirsin.</p>
+    </details>
+    <button type="button" class="tab" data-tab="help">Yardım</button>
+    </div>
   </nav>
 
   <!-- Tek filtre satırı: altındaki her şeyi kapsar. -->
@@ -50,7 +52,8 @@
 
   <!-- Yükleme hatası sekmeden bağımsız: eskiden Giderler'in hero satırına
        yazılıyordu ve başka sekmedeyken hiç görünmüyordu. -->
-  <p class="load-error" id="load-error" role="status" aria-live="polite" hidden></p>
+  <div class="load-error" id="load-error" role="alert" hidden></div>
+  <p id="loading-status" class="loading-status" role="status" hidden>Veriler yükleniyor…</p>
 
   <main id="content" aria-busy="true">
 
@@ -59,7 +62,22 @@
        dönemden bağımsız. Filtrenin arkasında bekleyen iş saklanmaz. -->
   <div class="tab-panel" data-tab-panel="dashboard">
 
-    <section class="kpis" aria-label="Bugün ve bu ay">
+    <div class="page-heading"><div><p class="eyebrow">GÜNLÜK BAKIŞ</p><h1>Bugün Kontrol Et</h1><p>İşletmende dikkat gerektiren kayıtlar ve son durum.</p></div><button type="button" class="primary-btn" data-upload>+ Belge Ekle</button></div>
+    <section class="v1-kpis" aria-label="İşletmenin kayıtlı durumu">
+      <article class="metric metric-attention"><p>Kontrol Bekleyen</p><strong id="v1-pending">—</strong><small>belge · tüm dönemler</small><button type="button" class="metric-link" data-go="expenses">Belgeleri incele →</button></article>
+      <article class="metric"><p>Bu Ay Onaylı Gider</p><strong id="v1-month">—</strong><small id="v1-month-note">Onaylı kayıtlara göre</small><button type="button" class="metric-link" data-go="expenses">Kayıtları gör →</button></article>
+      <article class="metric"><p>Kayıtlı Tedarikçi Bakiyesi</p><strong id="v1-debt">—</strong><small id="v1-debt-note">Hesaplar yükleniyor…</small><button type="button" class="metric-link" data-go="ledger">Hesapları aç →</button></article>
+    </section>
+    <section class="card" data-card="action-center">
+      <div class="card-head">
+        <h2 class="card-title">Önce Bunlara Bak</h2>
+        <p class="card-note" data-slot="note"></p>
+      </div>
+      <div class="card-body" data-slot="list"></div>
+    </section>
+    <section class="card"><div class="card-head"><h2 class="card-title">Fiyatı Değişen Ürünler</h2><button type="button" class="ghost-btn" data-go="price-changes">Fiyat karşılaştırması →</button></div><div class="empty-state"><span class="empty-symbol" aria-hidden="true">↗</span><h3>Alış karşılaştırması henüz sunulmuyor.</h3><p>Önceki ve son alışını iki kaynak belgeyle karşılaştırma burada yer alacak. Mevcut birim fiyatlarını inceleyebilirsin.</p><button type="button" class="ghost-btn" data-go="products">Birim fiyatlarını gör</button></div></section>
+    <section class="card"><div class="card-head"><div><h2 class="card-title">Son Belgeler</h2><p class="card-note">Bekleyen belgeler ve bu ayki onaylı giderler · belge tarihine göre</p></div><button type="button" class="ghost-btn" data-go="expenses">Belgeleri aç →</button></div><div id="recent-documents" class="card-body"><p class="empty-note">Belgeler yükleniyor…</p></div></section>
+    <div class="legacy-dashboard" hidden>    <section class="kpis" aria-label="Bugün ve bu ay">
       <div class="kpi">
         <p class="kpi-label">Bugün</p>
         <p class="kpi-value" id="kpi-today">—</p>
@@ -93,13 +111,7 @@
       </div>
     </section>
 
-    <section class="card" data-card="action-center">
-      <div class="card-head">
-        <h2 class="card-title">Dikkat gerekenler</h2>
-        <p class="card-note" data-slot="note"></p>
-      </div>
-      <div class="card-body" data-slot="list"></div>
-    </section>
+
 
     <div class="grid">
 
@@ -160,9 +172,37 @@
       <div class="card-body" data-slot="list"></div>
     </section>
 
-  </div><!-- /Özet -->
+</div>
+  </div>
 
   <div class="tab-panel" data-tab-panel="expenses" hidden>
+    <div class="page-heading"><div><h1>Belgeler</h1><p>Gider kayıtlarını ve kontrol bekleyen belgelerini incele.</p></div></div>
+    <section class="card" data-card="invoice-import">
+      <div class="card-head">
+        <h2 class="card-title" tabindex="-1" id="upload-heading">Belge Ekle</h2>
+        <p class="card-note">
+          Fotoğraf veya tek PDF için işletmenin Telegram botunu kullan. Buradan e-fatura ZIP dosyanı toplu ekleyebilirsin.
+          Her fatura okunur, belgesi saklanır, onay kuyruğuna düşer.
+        </p>
+      </div>
+      <div class="card-body">
+        <div class="cleanup-controls">
+          <input type="file" id="invoice-file" accept=".zip" class="curation-input file">
+          <label class="cleanup-label" for="invoice-payment">Ödeme şekli</label>
+          <select id="invoice-payment" class="curation-select narrow">
+            <option value="">seçilmedi (bilgi bekler)</option>
+            <option value="credit" selected>Veresiye</option>
+            <option value="bank_transfer">Havale/EFT</option>
+            <option value="business_card">İşletme kartı</option>
+            <option value="cash">Nakit</option>
+          </select>
+          <button type="button" id="invoice-start" class="primary-btn small">Başlat</button>
+        </div>
+        <p class="cleanup-summary" data-slot="summary"></p>
+        <div class="import-bar" data-slot="bar" hidden><span></span></div>
+        <div class="table-scroll" data-slot="table"></div>
+      </div>
+    </section>
 
     <!-- Karar bekleyen fişler. Dönem filtresine bilerek bağlı değil; bekleyen
          iş, hangi ayı görüntülediğinizden bağımsız olarak görünmeli. -->
@@ -272,32 +312,7 @@
 
          İş arka planda sürüyor ve yarıda kesilirse aynı ZIP tekrar
          yüklenebilir — işlenmiş dosyalar hash'ten atlanır. -->
-    <section class="card" data-card="invoice-import">
-      <div class="card-head">
-        <h2 class="card-title">e-Fatura ZIP ile toplu ekle</h2>
-        <p class="card-note">
-          GİB'den indirdiğiniz <code>GelenFatura_Pdf_*.zip</code> dosyası.
-          Her fatura okunur, belgesi saklanır, onay kuyruğuna düşer.
-        </p>
-      </div>
-      <div class="card-body">
-        <div class="cleanup-controls">
-          <input type="file" id="invoice-file" accept=".zip" class="curation-input file">
-          <label class="cleanup-label" for="invoice-payment">Ödeme şekli</label>
-          <select id="invoice-payment" class="curation-select narrow">
-            <option value="">seçilmedi (bilgi bekler)</option>
-            <option value="credit" selected>Veresiye</option>
-            <option value="bank_transfer">Havale/EFT</option>
-            <option value="business_card">İşletme kartı</option>
-            <option value="cash">Nakit</option>
-          </select>
-          <button type="button" id="invoice-start" class="primary-btn small">Başlat</button>
-        </div>
-        <p class="cleanup-summary" data-slot="summary"></p>
-        <div class="import-bar" data-slot="bar" hidden><span></span></div>
-        <div class="table-scroll" data-slot="table"></div>
-      </div>
-    </section>
+
 
     <!-- Kategorisiz kayıtlar TEDARİKÇİYE GÖRE gruplu: 15 kayıt 9 tedarikçiye
          düşüyor, yani 15 değil 9 karar. "Sonraki fişlere de uygula" işaretiyle
@@ -320,45 +335,7 @@
          her ay silmek bu analizleri geri dönüşsüz olarak imkânsız kılar.
          Silme ayrı bir bölümde ve onay metni yazmayı gerektiriyor — yanlış
          tıklanan tek bir düğmenin bir yılı götürmesini engelliyor. -->
-    <section class="card" data-card="cleanup" hidden>
-      <div class="card-head">
-        <h2 class="card-title">Arşiv</h2>
-        <p class="card-note" data-slot="note"></p>
-      </div>
-      <div class="card-body">
-        <div class="cleanup-controls">
-          <label class="cleanup-label" for="cleanup-before">Bu tarihten öncesi</label>
-          <input type="date" id="cleanup-before" class="cleanup-date">
-          <button type="button" id="cleanup-run" class="primary-btn">
-            Arşivle ve indir
-          </button>
-        </div>
-        <p class="cleanup-summary" data-slot="summary"></p>
-        <div class="table-scroll" data-slot="table"></div>
 
-        <!-- Silme: ayrı, acil/manuel araç. -->
-        <details class="cleanup-danger">
-          <summary>Kayıtları veritabanından sil (geri alınamaz)</summary>
-          <p class="card-note">
-            Bunu yalnızca veritabanını gerçekten küçültmek gerektiğinde
-            kullanın. Arşiv ZIP'i belgeleri ve bir Excel'i saklar ama
-            <strong>veritabanı satırlarını geri getirmez</strong>; silinen
-            kaydın geri dönüş yolu yalnızca gecelik yedektir.
-          </p>
-          <div class="cleanup-controls">
-            <label class="cleanup-label" for="cleanup-confirm">
-              Onay için yazın: SILMEYI ONAYLIYORUM
-            </label>
-            <input type="text" id="cleanup-confirm" class="cleanup-date"
-                   autocomplete="off" spellcheck="false">
-            <button type="button" id="cleanup-purge" class="danger-btn">
-              Arşivle ve sil
-            </button>
-          </div>
-        </details>
-      </div>
-      <p class="card-note" data-slot="archives"></p>
-    </section>
 
   </div><!-- /Giderler -->
 
@@ -569,20 +546,17 @@
        hiç ödeme girilmedi / mükerrer şüphesi). -->
   <div class="tab-panel" data-tab-panel="ledger" hidden>
 
-    <section class="card" data-card="ledger-total">
-      <div class="card-head">
-        <h2 class="card-title">Cari durum</h2>
-        <p class="card-note" data-slot="note"></p>
-      </div>
-      <div class="card-body">
-        <div class="tiles" data-slot="tiles"></div>
-      </div>
+    <div class="page-heading supplier-heading"><div><p class="eyebrow">İŞLETME HESAPLARI</p><h1>Tedarikçiler</h1><p>Tedarikçi hesaplarını, alışları ve ödemeleri takip edin.</p></div></div>
+    <section class="supplier-kpis" aria-label="Tedarikçi hesap özeti">
+      <article class="metric"><p>Kayıtlı Tedarikçi Bakiyesi</p><strong id="supplier-debt">—</strong><small id="supplier-debt-note">Girilen kayıtlara göre</small></article>
+      <article class="metric metric-attention"><p>Kontrol Gereken</p><strong id="supplier-review">—</strong><small>hesap · bilgi veya ödeme kontrolü</small></article>
+      <article class="metric"><p>Bu Ay Alış</p><strong id="supplier-month">—</strong><small id="supplier-month-note">Onaylı gider belgelerine göre</small></article>
     </section>
-
+    <section class="supplier-attention" aria-labelledby="supplier-attention-title"><div class="section-heading"><h2 id="supplier-attention-title">Dikkat gerektirenler</h2><span id="supplier-attention-count"></span></div><div id="supplier-alerts" aria-live="polite"></div></section>
     <section class="card" data-card="ledger-list">
       <div class="card-head">
-        <h2 class="card-title">Tedarikçi bakiyeleri</h2>
-        <p class="card-note">Satıra tıklayın: ekstre, ödeme girişi ve açılış bakiyesi açılır.</p>
+        <h2 class="card-title">Tedarikçi hesapları</h2>
+        <p class="card-note">Bir hesabı açarak alışları, ödemeleri ve açılış bakiyesini inceleyin.</p>
       </div>
       <div class="card-body">
         <p class="cleanup-summary" data-slot="summary"></p>
@@ -631,6 +605,48 @@
 
   </div><!-- /Cari -->
 
+
+  <div class="tab-panel" data-tab-panel="price-changes" hidden><div class="page-heading"><div><h1>Fiyat Değişimleri</h1><p>Alış fiyatlarını kaynaklarıyla kontrol et.</p></div></div><section class="card empty-state"><h2>Karşılaştırma görünümü henüz hazır değil.</h2><p>Dönem ortalaması, son alış fiyatı değildir. Bu nedenle mevcut ortalamalardan fiyat artışı üretmiyoruz.</p><button type="button" class="primary-btn" data-go="products">Mevcut birim fiyatlarını aç</button></section></div>
+  <div class="tab-panel" data-tab-panel="month-end" hidden><div class="page-heading"><div><h1>Ay Sonu</h1><p>Belgelerini muhasebecine teslim etmek için hazırla.</p></div></div><section class="card empty-state"><h2>Aylık Excel ve belge PDF paketi</h2><p>Mevcut Telegram botunda /muhasebe komutuyla ayını seçip paketi alabilirsin. Paneldeki arşiv, seçtiğin tarihten önceki kayıtları ve orijinal belgeleri ZIP olarak indirir; kayıtlarını silmez.</p><p id="month-access-note" role="status">Arşiv erişimi kontrol ediliyor…</p></section>    <section class="card" data-card="cleanup" hidden>
+      <div class="card-head">
+        <h2 class="card-title">Arşiv</h2>
+        <p class="card-note" data-slot="note"></p>
+      </div>
+      <div class="card-body">
+        <div class="cleanup-controls">
+          <label class="cleanup-label" for="cleanup-before">Bu tarihten öncesi</label>
+          <input type="date" id="cleanup-before" class="cleanup-date">
+          <button type="button" id="cleanup-run" class="primary-btn">
+            Arşivle ve indir
+          </button>
+        </div>
+        <p class="cleanup-summary" data-slot="summary"></p>
+        <div class="table-scroll" data-slot="table"></div>
+
+        <!-- Silme: ayrı, acil/manuel araç. -->
+        <details class="cleanup-danger">
+          <summary>Kayıtları veritabanından sil (geri alınamaz)</summary>
+          <p class="card-note">
+            Bunu yalnızca veritabanını gerçekten küçültmek gerektiğinde
+            kullanın. Arşiv ZIP'i belgeleri ve bir Excel'i saklar ama
+            <strong>veritabanı satırlarını geri getirmez</strong>; silinen
+            kaydın geri dönüş yolu yalnızca gecelik yedektir.
+          </p>
+          <div class="cleanup-controls">
+            <label class="cleanup-label" for="cleanup-confirm">
+              Onay için yazın: SILMEYI ONAYLIYORUM
+            </label>
+            <input type="text" id="cleanup-confirm" class="cleanup-date"
+                   autocomplete="off" spellcheck="false">
+            <button type="button" id="cleanup-purge" class="danger-btn">
+              Arşivle ve sil
+            </button>
+          </div>
+        </details>
+      </div>
+      <p class="card-note" data-slot="archives"></p>
+    </section></div>
+  <div class="tab-panel" data-tab-panel="help" hidden><div class="page-heading"><div><h1>Nasıl başlayabilirim?</h1><p>İlk belgeden kayıt kontrolüne.</p></div></div><section class="card empty-state"><h2>1. Belgeni gönder</h2><p>İşletmenin Telegram botuna fotoğraf veya PDF gönder. Toplu faturalar için Belgeler ekranındaki ZIP yüklemeyi kullan.</p><h2>2. Okunan bilgileri kontrol et</h2><p>Kontrol bekleyen belgeyi aç, eksik bilgiyi tamamla ve onayla.</p><h2>3. Tedarikçi hesabını doğrula</h2><p>Açılış bakiyeni ve yaptığın ödemeleri gir. Gösterilen bakiye yalnızca kaydettiğin hareketlere dayanır.</p><button type="button" class="primary-btn" data-upload>Belge eklemeye başla</button></section></div>
   </main>
 
   <div class="viz-tooltip" id="tooltip" role="status" aria-live="polite" hidden></div>
@@ -650,6 +666,6 @@
     <div class="drawer-body" id="drawer-body"></div>
   </aside>
 </div>
-<script src="/panel/static/panel.js"></script>
+<script src="/panel/static/panel.js?v=20260906-2"></script>
 </body>
 </html>

@@ -129,8 +129,8 @@ def _login_redirect(code: str) -> RedirectResponse:
 # Sayfalar
 # --------------------------------------------------------------------------- #
 @router.get("", response_class=HTMLResponse)
-async def panel_page(request: Request) -> HTMLResponse:
-    user = auth.current_user(request)
+async def panel_page(request: Request, session: AsyncSession = Depends(get_session)) -> HTMLResponse:
+    user = await auth.current_user(request, session)
     if user is None:
         return RedirectResponse("/panel/giris", status_code=303)
     return _render(
@@ -147,8 +147,8 @@ async def panel_page(request: Request) -> HTMLResponse:
 
 
 @router.get("/giris", response_class=HTMLResponse)
-async def login_page(request: Request, hata: str = "") -> HTMLResponse:
-    if auth.current_user(request) is not None:
+async def login_page(request: Request, hata: str = "", session: AsyncSession = Depends(get_session)) -> HTMLResponse:
+    if await auth.current_user(request, session) is not None:
         return RedirectResponse("/panel", status_code=303)
 
     widget_ready = bool(settings.telegram_bot_username and settings.panel_auth_url)
@@ -320,17 +320,7 @@ async def products(
 # --------------------------------------------------------------------------- #
 # Personel yönetimi (yalnızca admin)
 # --------------------------------------------------------------------------- #
-async def _require_admin(session: AsyncSession, user: auth.PanelUser) -> Personnel:
-    """Personel yönetimi yalnızca işletme sahibinde.
-
-    Yönetici (manager) kişi ekleyip rol değiştirebilse kendini admin
-    yapabilirdi; yetki yükseltmeyi yetkinin kendisiyle yapmak, yetki diye bir
-    şey bırakmaz.
-    """
-    person = await _acting_personnel(session, user)
-    if person.role is not Role.admin:
-        raise HTTPException(status_code=403, detail=ONLY_ADMIN)
-    return person
+_require_admin = auth.require_admin_personnel
 
 
 @router.get("/api/personel")
@@ -817,8 +807,7 @@ async def cleanup_preview(
     user: auth.PanelUser = Depends(auth.require_api_user),
 ) -> JSONResponse:
     """Silinecek kayıtların önizlemesi. Yalnızca **admin** görebilir."""
-    if user.role is not Role.admin:
-        raise HTTPException(status_code=403, detail=ONLY_ADMIN)
+    auth.require_admin_role(user)
     return JSONResponse(
         await api.build_cleanup(session, _parse_cutoff(before)),
         headers={"Cache-Control": "no-store"},
@@ -843,8 +832,7 @@ async def cleanup_run(
     yolunda güvence yine **sıradadır**: arşiv üretilip diske yazılıp
     doğrulanmadan silme adımına hiç geçilmiyor.
     """
-    if user.role is not Role.admin:
-        raise HTTPException(status_code=403, detail=ONLY_ADMIN)
+    auth.require_admin_role(user)
 
     person = await _acting_personnel(session, user)
     body = await request.json()
@@ -906,18 +894,15 @@ async def cleanup_run(
 
 @router.get("/arsiv/{name}")
 async def download_archive(
-    name: str, request: Request
+    name: str, request: Request,
+    user: auth.PanelUser = Depends(auth.require_api_user),
 ) -> FileResponse:
     """Arşiv indirme — oturum + dizin kökü doğrulanır.
 
     Ad kullanıcıdan geliyor; `resolve_archive` arşiv klasörünün dışına çıkışı
     engelliyor. Fiş görüntüsü servis eden uçtaki aynı kural.
     """
-    user = auth.current_user(request)
-    if user is None:
-        raise HTTPException(status_code=401, detail="Oturum bulunamadı.")
-    if user.role is not Role.admin:
-        raise HTTPException(status_code=403, detail=ONLY_ADMIN)
+    auth.require_admin_role(user)
 
     try:
         path = archive.resolve_archive(name)
@@ -947,17 +932,7 @@ async def incomes(
 # --------------------------------------------------------------------------- #
 # Fiş kuyruğu, detay, görsel ve eylemler
 # --------------------------------------------------------------------------- #
-async def _acting_personnel(session: AsyncSession, user: auth.PanelUser) -> Personnel:
-    """Çerezdeki kimliği DB'ye karşı yeniden doğrular.
-
-    Çerez 12 saat geçerli; bu sürede kişi pasife alınmış ya da rolü düşürülmüş
-    olabilir. "Kim" sorusunun cevabı çerezde, "hâlâ yetkili mi" sorusununki
-    veritabanında.
-    """
-    person = await svc.get_active_personnel(session, user.telegram_user_id)
-    if person is None or person.role not in auth.PANEL_ROLES:
-        raise HTTPException(status_code=403, detail="Yetkiniz kaldırılmış görünüyor.")
-    return person
+_acting_personnel = auth.require_personnel
 
 
 async def _notify(telegram_user_id: int, text: str) -> None:
@@ -1019,8 +994,7 @@ async def receipt_image(
     doğrulanıyor: bir gün oraya dışarıdan değer yazılırsa dosya sistemi
     gezilemesin.
     """
-    if auth.current_user(request) is None:
-        raise HTTPException(status_code=401, detail="Oturum bulunamadı.")
+    await auth.require_api_user(request, session)
 
     receipt = await session.get(Receipt, receipt_id)
     if receipt is None or not receipt.file_path:
@@ -1035,7 +1009,7 @@ async def receipt_image(
     return FileResponse(
         path,
         media_type=receipt.mime_type or "application/octet-stream",
-        headers={"Cache-Control": "private, max-age=300", "X-Content-Type-Options": "nosniff"},
+        headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"},
     )
 
 

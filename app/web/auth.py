@@ -16,10 +16,14 @@ import json
 import time
 from dataclasses import dataclass
 
-from fastapi import HTTPException, Request, Response
+from fastapi import Depends, HTTPException, Request, Response
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
 from app.core.enums import PANEL_ROLES as _PANEL_ROLES, Role
+from app.db.models import Personnel
+from app.db.session import get_session
 
 COOKIE_NAME = "haz_panel"
 COOKIE_PATH = "/panel"
@@ -94,7 +98,7 @@ def sign_session(user: PanelUser, *, now: float | None = None) -> str:
     return f"{body}.{_mac(body)}"
 
 
-def read_session(token: str | None, *, now: float | None = None) -> PanelUser | None:
+def read_session(token: str | None, *, now: float | None = None, identity_only: bool = False) -> PanelUser | None:
     """Çerezi doğrular. Bozuk/süresi geçmiş/yetkisiz her durumda None döner."""
     if not token or token.count(".") != 1:
         return None
@@ -112,8 +116,9 @@ def read_session(token: str | None, *, now: float | None = None) -> PanelUser | 
         return None
     if exp < (now if now is not None else time.time()):
         return None
-    # Rol çerez yazıldıktan sonra kısıtlanmış olabilir; her okumada kapıyı kontrol et.
-    if role not in PANEL_ROLES:
+    # Legacy decoder compatibility only. Request authorization uses the DB,
+    # including when the role stored in an old cookie is no longer current.
+    if not identity_only and role not in PANEL_ROLES:
         return None
     return PanelUser(id=uid, telegram_user_id=tg, name=name, role=role)
 
@@ -172,13 +177,51 @@ def clear_session(response: Response) -> None:
     response.delete_cookie(COOKIE_NAME, path=COOKIE_PATH)
 
 
-def current_user(request: Request) -> PanelUser | None:
-    return read_session(request.cookies.get(COOKIE_NAME))
+async def resolve_personnel(session: AsyncSession, identity: PanelUser) -> Personnel | None:
+    """Authenticate both stable identifiers; authorize using fresh DB state."""
+    person = await session.scalar(
+        select(Personnel).where(
+            Personnel.id == identity.id,
+            Personnel.telegram_user_id == identity.telegram_user_id,
+        ).execution_options(populate_existing=True)
+    )
+    if person is None or not person.is_active or person.role not in PANEL_ROLES:
+        return None
+    return person
 
 
-async def require_api_user(request: Request) -> PanelUser:
+async def current_user(request: Request, session: AsyncSession) -> PanelUser | None:
+    identity = read_session(request.cookies.get(COOKIE_NAME), identity_only=True)
+    if identity is None:
+        return None
+    person = await resolve_personnel(session, identity)
+    if person is None:
+        return None
+    return PanelUser(person.id, person.telegram_user_id, person.name, person.role)
+
+
+async def require_personnel(session: AsyncSession, user: PanelUser) -> Personnel:
+    person = await resolve_personnel(session, user)
+    if person is None:
+        raise HTTPException(status_code=403, detail="Yetkiniz kaldırılmış görünüyor.")
+    return person
+
+
+def require_admin_role(user: PanelUser | Personnel) -> None:
+    """Accept only a principal already resolved from the database."""
+    if user.role is not Role.admin:
+        raise HTTPException(status_code=403, detail="Bu işlem yalnızca işletme sahibi (admin) içindir.")
+
+
+async def require_admin_personnel(session: AsyncSession, user: PanelUser) -> Personnel:
+    person = await require_personnel(session, user)
+    require_admin_role(person)
+    return person
+
+
+async def require_api_user(request: Request, session: AsyncSession = Depends(get_session)) -> PanelUser:
     """API endpoint'leri için bağımlılık — oturum yoksa 401 (yönlendirme yok)."""
-    user = current_user(request)
+    user = await current_user(request, session)
     if user is None:
         raise HTTPException(status_code=401, detail="Oturum bulunamadı veya süresi doldu.")
     return user
