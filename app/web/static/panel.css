@@ -1217,3 +1217,50 @@ button:focus-visible, summary:focus-visible, a:focus-visible, input:focus-visibl
   .supplier-table td:last-child { align-self: end; text-align: right; padding: 8px 0; }
   .supplier-table td:last-child::before { display: none; }
 }
+
+/* Documents share the supplier workspace typography, surfaces and badges. */
+.document-kpis { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:18px; margin-bottom:28px; }
+.document-workspace { overflow:hidden; }
+.document-filters { display:flex; flex-wrap:wrap; gap:8px; padding:0 24px 16px; }
+.document-filters [aria-pressed="true"] { background:var(--wash); border-color:#60917b; color:var(--text-primary); font-weight:600; }
+.document-scope,.document-coverage { margin:0; padding:12px 24px; font-size:13px; color:var(--text-secondary); }
+.document-coverage { border-top:1px solid var(--border); }
+.document-coverage summary,.document-tools > summary { cursor:pointer; min-height:44px; display:flex; align-items:center; }
+.document-tools { margin:24px 0; }
+.document-tools > summary { color:var(--text-secondary); font-size:14px; }
+.document-tools > summary::before { content:'＋'; margin-right:8px; }
+.document-tools[open] > summary::before { content:'−'; }
+[data-tab-panel="expenses"] [data-card="inbox"] { display:none; }
+.document-table { width:100%; table-layout:fixed; font-size:14px; }
+.document-table th,.document-table td { padding:16px; white-space:normal; overflow-wrap:anywhere; }
+.document-table th:first-child { width:23%; }
+.document-table th:nth-child(5) { width:25%; }
+.document-secondary { display:block; font-size:12px; font-weight:400; color:var(--text-secondary); margin-top:6px; }
+.document-table td:last-child { color:var(--text-primary); }
+#documents-list > .ghost-btn { margin:0 24px 24px; }
+@media(max-width:1200px) { .document-kpis { grid-template-columns:repeat(2,minmax(0,1fr)); } }
+@media(max-width:600px) {
+ .document-kpis { gap:12px; } .document-kpis .metric { padding:16px; } .document-kpis .metric p { font-size:13px; }
+ .document-filters { padding:0 16px 12px; }
+ .document-table,.document-table tbody { display:block; }
+ .document-table thead { display:none; }
+ .document-table tbody tr { display:grid; grid-template-columns:1fr 1fr; padding:18px; gap:14px; border-top:1px solid var(--border); }
+ .document-table td { display:block; border:0; padding:0; }
+ .document-table td:first-child,.document-table td:nth-child(5) { grid-column:1 / -1; }
+ .document-table td:first-child { font-size:16px; font-weight:600; }
+ .document-table td::before { content:attr(data-label); display:block; font-size:12px; color:var(--text-secondary); margin-bottom:4px; }
+ .document-table td:first-child::before,.document-table td:nth-child(5)::before,.document-table td:last-child::before { display:none; }
+}
+/* Statement controls reuse the existing cards, buttons and semantic badges. */
+.statement-form,.statement-history,.statement-decision { display:flex; flex-wrap:wrap; align-items:end; gap:14px; margin-bottom:18px; }
+.statement-form label,.statement-history label,.statement-decision label { display:flex; flex-direction:column; gap:6px; font-size:13px; flex:1 1 180px; min-width:0; }
+#statement-workspace input,#statement-workspace select { width:100%; min-height:44px; padding:10px; border:1px solid var(--border); border-radius:8px; background:var(--surface-1); color:var(--text-primary); font:inherit; }
+.statement-movements { display:grid; gap:16px; }
+.statement-movement { padding:20px; border:1px solid var(--border); border-radius:12px; background:var(--surface-1); }
+.statement-movement-head { display:flex; justify-content:space-between; gap:16px; overflow-wrap:anywhere; }
+.statement-amount { white-space:nowrap; text-align:right; font-variant-numeric:tabular-nums; }
+.statement-candidates { margin:16px 0; }.statement-candidates summary { cursor:pointer; min-height:44px; font-size:14px; }
+.statement-decision { margin-top:16px; }.statement-feedback { font-size:13px; }
+.statement-warning,.statement-error { padding:12px; border-radius:8px; color:#78501e; background:#fff7e5; font-size:13px; }
+#statement-detail { margin-top:24px; }
+@media(max-width:600px) { .statement-movement { padding:16px; }.statement-movement-head { flex-direction:column; gap:8px; }.statement-amount { text-align:left; }.statement-decision label { flex-basis:100%; } }

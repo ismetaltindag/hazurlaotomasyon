@@ -42,6 +42,8 @@ from app.web import api, auth
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/panel", tags=["panel"])
+from app.web.statements import router as statement_router
+router.include_router(statement_router)
 
 TEMPLATES = Path(__file__).parent / "templates"
 

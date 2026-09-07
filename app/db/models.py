@@ -539,3 +539,32 @@ class AuditLog(Base):
     old_value: Mapped[dict | None] = mapped_column(JSON)
     new_value: Mapped[dict | None] = mapped_column(JSON)
     source: Mapped[str] = mapped_column(String(32), default="telegram")
+
+
+class BankStatement(Base, TimestampMixin):
+    """Import evidence only; never contributes to expense or ledger totals."""
+    __tablename__ = 'bank_statements'
+    id: Mapped[int] = mapped_column(primary_key=True)
+    fingerprint: Mapped[str] = mapped_column(String(64), unique=True)
+    kind: Mapped[str] = mapped_column(String(16))
+    account_label: Mapped[str] = mapped_column(String(80))
+    file_path: Mapped[str] = mapped_column(String(512))
+    file_type: Mapped[str] = mapped_column(String(8))
+    uploaded_by_id: Mapped[int | None] = mapped_column(ForeignKey('personnel.id', ondelete='SET NULL'))
+
+
+class BankMovement(Base):
+    __tablename__ = 'bank_movements'
+    id: Mapped[int] = mapped_column(primary_key=True)
+    statement_id: Mapped[int] = mapped_column(ForeignKey('bank_statements.id', ondelete='CASCADE'), index=True)
+    transacted_on: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    description: Mapped[str] = mapped_column(String(240))
+    amount: Mapped[float] = mapped_column(Numeric(14, 2))
+    currency: Mapped[str] = mapped_column(String(3))
+    direction: Mapped[str] = mapped_column(String(12))
+    reference: Mapped[str | None] = mapped_column(String(80))
+    signature: Mapped[str] = mapped_column(String(64), index=True)
+    decision: Mapped[str] = mapped_column(String(24), default='pending')
+    receipt_id: Mapped[int | None] = mapped_column(ForeignKey('receipts.id', ondelete='SET NULL'), index=True)
+    decision_note: Mapped[str | None] = mapped_column(String(240))
+    decided_by_id: Mapped[int | None] = mapped_column(ForeignKey('personnel.id', ondelete='SET NULL'))

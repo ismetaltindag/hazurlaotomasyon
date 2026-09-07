@@ -49,7 +49,7 @@ const state = {
 // Dönem seçicisi bu sekmelerde anlamsız: sayıları mutlak ya da dönemden
 // bağımsız. Filtre çubuğunu göstermek "bu sayı seçili döneme ait" yanılgısı
 // üretirdi.
-const PERIODLESS_TABS = ['dashboard', 'staff', 'ledger'];
+const PERIODLESS_TABS = ['dashboard', 'staff', 'ledger', 'expenses'];
 
 // Sekme -> (endpoint, state alanı). Yeni modül eklemek buraya bir satır.
 const TABS = {
@@ -1418,8 +1418,7 @@ function renderDetail(detail) {
   const meta = h('p', 'drawer-meta');
   meta.appendChild(
     document.createTextNode(
-      detail.uploader + ' yükledi · ' + detail.uploaded_text +
-      (detail.model_used ? ' · ' + detail.model_used + ' okudu' : '')
+      detail.uploader + ' yükledi · ' + detail.uploaded_text
     )
   );
   if (detail.supplier_linked) {
@@ -2995,6 +2994,7 @@ async function load(period, tab) {
   const target = tab || state.tab;
   const config = TABS[target];
   if (!config) return;
+  if (target === 'expenses') return loadDocuments();
   const main = document.getElementById('content');
   document.getElementById('loading-status').hidden = false;
   main.setAttribute('aria-busy', 'true'); // önceki render soluk kalır, sıçrama yok
@@ -3266,6 +3266,7 @@ function initNavigation() {
   document.querySelectorAll('[data-go]').forEach(b => b.addEventListener('click', () => selectTab(b.dataset.go)));
   document.querySelectorAll('[data-upload]').forEach(b => b.addEventListener('click', () => {
     selectTab('expenses');
+    document.getElementById('document-upload').open = true;
     const heading = document.getElementById('upload-heading');
     heading.scrollIntoView({block: 'start'}); heading.focus();
   }));
@@ -3344,3 +3345,78 @@ async function loadDashboardExtras(generation) {
   });
   slot.appendChild(table);
 }
+
+// Document workspace uses existing read endpoints; it does not change receipt states.
+let documentGeneration = 0, documentFilter = 'all', documentRows = [];
+function documentStage(status) {
+  if (status === 'approved') return ['approved','Onaylandı','success','Detay'];
+  if (status === 'processing_failed') return ['failed','İşlenemedi','error','İncele'];
+  if (status === 'processing') return ['processing','İşleniyor','','Durumu gör'];
+  if (status === 'received') return ['processing','Alındı','','Durumu gör'];
+  return ['review','Kontrol gerekiyor','attention','İncele'];
+}
+async function loadDocuments() {
+  const generation = ++documentGeneration, list = document.getElementById('documents-list');
+  documentRows = [];
+  clear(list); list.appendChild(h('p','empty-note','Belgeler yükleniyor…')); list.setAttribute('aria-busy','true');
+  ['docs-review','docs-approved','docs-failed'].forEach(id=>document.getElementById(id).textContent='—');
+  document.getElementById('docs-scope').textContent='';
+  try {
+    const [inbox, approved, month] = await Promise.all([
+      dashboardJSON('/panel/api/kuyruk'), dashboardJSON('/panel/api/ozet?period=all'), dashboardJSON('/panel/api/ozet?period=this_month')
+    ]);
+    if (generation !== documentGeneration) return;
+    render(approved); // Existing reports remain available in the secondary disclosure.
+    const tools = document.querySelector('.document-tools:not(#document-upload)');
+    if (!document.getElementById('document-report-period')) {
+      const label = h('label', 'document-scope', 'Rapor dönemi ');
+      const select = h('select', 'curation-select'); select.id = 'document-report-period';
+      approved.period.options.forEach(option => { const item = h('option', '', option.label); item.value = option.key; select.appendChild(item); });
+      select.value = 'all';
+      select.addEventListener('change', async () => { select.disabled = true; try { render(await dashboardJSON('/panel/api/ozet?period=' + encodeURIComponent(select.value))); } catch (_) { showError('Rapor alınamadı.'); } finally { select.disabled = false; } });
+      label.appendChild(select); tools.querySelector('summary').after(label);
+    } else document.getElementById('document-report-period').value = 'all';
+    const records = new Map(approved.rows.map(row=>[row.receipt_id,{...row,status:'approved'}]));
+    inbox.items.forEach(row=>records.set(row.receipt_id,row));
+    documentRows = [...records.values()].sort((a,b)=>b.receipt_id-a.receipt_id);
+    document.getElementById('docs-review').textContent=inbox.items.filter(r=>documentStage(r.status)[0]==='review').length;
+    document.getElementById('docs-failed').textContent=inbox.items.filter(r=>r.status==='processing_failed').length;
+    document.getElementById('docs-approved').textContent=month.totals.count;
+    document.getElementById('docs-scope').textContent='Tüm dönemlerden '+documentRows.length+' kayıt · Yeni eklenenler önce.'+(approved.rows_truncated ? ' Onaylı kayıtların '+approved.rows_truncated+' tanesi liste sınırı nedeniyle gösterilmiyor.' : '');
+    renderDocuments();
+  } catch (_) {
+    if (generation !== documentGeneration) return;
+    clear(list); list.appendChild(h('p','empty-note','Belgeler alınamadı.'));
+    const retry=h('button','ghost-btn','Tekrar dene'); retry.addEventListener('click',loadDocuments); list.appendChild(retry);
+  } finally { if(generation===documentGeneration) list.setAttribute('aria-busy','false'); }
+}
+function renderDocuments() {
+  const list=document.getElementById('documents-list'); clear(list);
+  document.querySelectorAll('[data-doc-filter]').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.docFilter===documentFilter)));
+  const rows=documentRows.filter(r=>documentFilter==='all'||documentStage(r.status)[0]===documentFilter);
+  if (!rows.length) {
+    const box=h('div','empty-state');
+    box.appendChild(h('h3','',documentFilter==='processing'?'İşlem durumu henüz listelenemiyor.':documentFilter==='all'?'Henüz belge yok.':'Bu durumda belge yok.'));
+    box.appendChild(h('p','',documentFilter==='processing'?'Yeni alınan ve işlenen belgeleri şu an Telegram üzerinden takip edebilirsin.':documentFilter==='all'?'İlk fiş veya faturanı eklediğinde burada takip edebilirsin.':'Diğer kayıtlar için Tümü filtresini seçebilirsin.'));
+    if(documentFilter==='all') { const add=h('button','primary-btn','+ Belge Ekle'); add.addEventListener('click',()=>document.querySelector('[data-tab-panel="expenses"] [data-upload]').click()); box.appendChild(add); }
+    list.appendChild(box); return;
+  }
+  const columns=[
+    {title:'Tedarikçi / Belge no',render:r=>r.supplier},
+    {title:'Belge tarihi',render:r=>r.date_text||'—'},
+    {title:'Toplam',num:true,render:r=>r.total.text},
+    {title:'Yüklenme',render:r=>r.uploaded_text||'—'},
+    {title:'Durum / Beklenen işlem',render:r=>documentStage(r.status)[1]},
+    {title:'Detay',render:r=>documentStage(r.status)[3]+' →'}
+  ];
+  const table=buildTable(columns,rows,null,r=>openDetail(r.receipt_id)); table.classList.add('document-table');
+  table.querySelectorAll('tbody tr').forEach((tr,i)=>{
+    const row=rows[i], stage=documentStage(row.status);
+    Array.from(tr.children).forEach((td,j)=>td.dataset.label=columns[j].title);
+    tr.children[0].appendChild(h('small','document-secondary','Belge no: '+(row.document_number||'—')));
+    const cell=tr.children[4]; clear(cell); cell.appendChild(h('span','status-pill '+stage[2],stage[1]));
+    cell.appendChild(h('small','document-secondary',stage[0]==='failed'?'Panelden yeniden okuma henüz yok.':stage[0]==='review'?(row.status==='duplicate_suspected'?'Mükerrer olasılığını kontrol et.':row.status==='quality_check_failed'?'Belge görüntüsünü kontrol et.':'Okunan bilgileri kontrol et.'):'İşlem gerekmiyor.'));
+  }); list.appendChild(table);
+}
+document.querySelectorAll('[data-doc-filter]').forEach(b=>b.addEventListener('click',()=>{documentFilter=b.dataset.docFilter;renderDocuments();}));
+document.getElementById('docs-refresh').addEventListener('click',loadDocuments);

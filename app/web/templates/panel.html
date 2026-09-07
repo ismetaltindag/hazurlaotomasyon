@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex, nofollow">
 <title>{{BUSINESS}} · İşletme Paneli</title>
-<link rel="stylesheet" href="/panel/static/panel.css?v=20260906-2">
+<link rel="stylesheet" href="/panel/static/panel.css?v=20260907-1">
 </head>
 <body>
 <div class="viz-root" id="app">
@@ -176,7 +176,24 @@
   </div>
 
   <div class="tab-panel" data-tab-panel="expenses" hidden>
-    <div class="page-heading"><div><h1>Belgeler</h1><p>Gider kayıtlarını ve kontrol bekleyen belgelerini incele.</p></div></div>
+    <div class="page-heading"><div><h1>Belgeler</h1><p>Fiş ve faturalarının işlenme durumunu takip et.</p></div><button type="button" class="primary-btn" data-upload>+ Belge Ekle</button></div>
+    <section class="document-kpis" aria-label="Belge durumu">
+      <article class="metric metric-attention"><p>Kontrol Gerekiyor</p><strong id="docs-review">—</strong><small>Tüm dönemler</small></article>
+      <article class="metric"><p>İşleniyor</p><strong>—</strong><small>İşlemdeki belgeler henüz listelenemiyor</small></article>
+      <article class="metric"><p>Bu Ay Onaylanan</p><strong id="docs-approved">—</strong><small>Belge tarihi bu ay olan onaylı kayıtlar</small></article>
+      <article class="metric"><p>İşlenemedi</p><strong id="docs-failed">—</strong><small>Okuma tamamlanamadı</small></article>
+    </section>
+    <section class="card document-workspace"><div class="card-head"><h2 class="card-title">Belge takibi</h2><button type="button" class="ghost-btn" id="docs-refresh">Yenile</button></div>
+      <div class="document-filters" role="group" aria-label="Belge durumunu filtrele">
+        <button type="button" class="ghost-btn" data-doc-filter="all" aria-pressed="true">Tümü</button>
+        <button type="button" class="ghost-btn" data-doc-filter="review" aria-pressed="false">Kontrol gerekiyor</button>
+        <button type="button" class="ghost-btn" data-doc-filter="processing" aria-pressed="false">İşleniyor</button>
+        <button type="button" class="ghost-btn" data-doc-filter="approved" aria-pressed="false">Onaylandı</button>
+        <button type="button" class="ghost-btn" data-doc-filter="failed" aria-pressed="false">İşlenemedi</button>
+      </div><p class="document-scope" id="docs-scope"></p><div id="documents-list" aria-live="polite"></div>
+      <details class="document-coverage"><summary>Listede hangi belgeler var?</summary><p>Kontrol bekleyen, işlenemeyen ve onaylı kayıtlar gösterilir. Yeni alınan, işlemdeki, reddedilen ve iptal edilen belgeler henüz bu listede sunulmuyor. Eksik alanlar “—” ile gösterilir.</p></details>
+    </section>
+    <details id="document-upload" class="document-tools"><summary>Belge ekleme seçenekleri</summary>
     <section class="card" data-card="invoice-import">
       <div class="card-head">
         <h2 class="card-title" tabindex="-1" id="upload-heading">Belge Ekle</h2>
@@ -204,6 +221,24 @@
       </div>
     </section>
 
+    <section class="card" id="statement-workspace">
+      <div class="card-head"><div><h2 class="card-title">Kart ekstresi / Banka dökümü</h2><p class="card-note">Hareketleri kontrol et, mevcut giderlerle eşleştir. Gider ve cari toplamları değişmez.</p></div></div>
+      <div class="card-body">
+        <form id="statement-form" class="statement-form">
+          <label>Belge türü<select id="statement-kind"><option value="card">Kredi kartı ekstresi</option><option value="bank">Banka hesap dökümü</option></select></label>
+          <label>Hesap / kart adı<input id="statement-account" required minlength="2" maxlength="80" placeholder="İşletme kartı · son 4 hane" autocomplete="off"></label>
+          <label>Excel veya PDF<input type="file" id="statement-file" accept=".xlsx,.pdf" required></label>
+          <button type="submit" class="primary-btn" id="statement-start">Yükle ve önizle</button>
+        </form>
+        <p class="card-note">En fazla 8 MB, 300 hareket; PDF en fazla 10 sayfa. Excel için <a href="/panel/api/ekstreler/sablon">boş şablonu indir</a>. Tarih, açıklama, pozitif tutar, para birimi ve Giriş/Çıkış yönü zorunlu; provizyon isteğe bağlı.</p>
+        <p class="card-note">PDF okumaları yapay zekâ ile hazırlanır; hareketleri orijinal ekstreyle karşılaştırarak onaylayın. Tam kart numarası yerine hesap/kart takma adı kullanın.</p>
+        <p id="statement-message" role="status" aria-live="polite"></p>
+        <div class="statement-history"><label>Yüklenen ekstreler<select id="statement-history"><option value="">Ekstre seçin</option></select></label><button type="button" class="ghost-btn" id="statement-refresh">Listeyi yenile</button></div>
+        <div id="statement-detail" aria-live="polite"></div>
+      </div>
+    </section>
+    </details>
+    <details class="document-tools"><summary>Gider raporları ve kayıt düzenleme</summary>
     <!-- Karar bekleyen fişler. Dönem filtresine bilerek bağlı değil; bekleyen
          iş, hangi ayı görüntülediğinizden bağımsız olarak görünmeli. -->
     <section class="card inbox" data-card="inbox" hidden>
@@ -337,6 +372,7 @@
          tıklanan tek bir düğmenin bir yılı götürmesini engelliyor. -->
 
 
+    </details>
   </div><!-- /Giderler -->
 
   <div class="tab-panel" data-tab-panel="suppliers" hidden>
@@ -666,6 +702,7 @@
     <div class="drawer-body" id="drawer-body"></div>
   </aside>
 </div>
-<script src="/panel/static/panel.js?v=20260906-2"></script>
+<script src="/panel/static/panel.js?v=20260907-1"></script>
+<script src="/panel/static/statements.js?v=20260907-1"></script>
 </body>
 </html>
