@@ -568,3 +568,15 @@ class BankMovement(Base):
     receipt_id: Mapped[int | None] = mapped_column(ForeignKey('receipts.id', ondelete='SET NULL'), index=True)
     decision_note: Mapped[str | None] = mapped_column(String(240))
     decided_by_id: Mapped[int | None] = mapped_column(ForeignKey('personnel.id', ondelete='SET NULL'))
+
+
+class BankReportRule(Base, TimestampMixin):
+    """Business-local, user-confirmed statement classification; no ledger effects."""
+    __tablename__ = 'bank_report_rules'
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    kind: Mapped[str] = mapped_column(String(16))
+    direction: Mapped[str] = mapped_column(String(12))
+    pattern: Mapped[str] = mapped_column(String(120))
+    counterparty: Mapped[str] = mapped_column(String(120))
+    category: Mapped[str] = mapped_column(String(32))
+    updated_by_id: Mapped[int | None] = mapped_column(ForeignKey('personnel.id', ondelete='SET NULL'))

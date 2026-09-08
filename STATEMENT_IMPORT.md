@@ -1,5 +1,9 @@
 # Kart ekstresi ve banka dökümü — ilk sürüm
 
+Bağımsız aylık analiz ve kalıcı karşı taraf kategorileri artık Finans Raporu
+modülündedir; bkz. [FINANCE_REPORT.md](FINANCE_REPORT.md). Aşağıdaki eşleştirme
+akışı eski araç olarak korunur ve yeni finans raporu tarafından kullanılmaz.
+
 Belge Ekle > Kart ekstresi / Banka dökümü üzerinden aktif admin ve manager
 kullanıcılar Excel (.xlsx) veya PDF yükleyebilir. Her istek ve servis mutasyonu
 Personnel kaydını yeniden doğrular. Orijinal dosya aynı yetkilerle indirilebilir.
@@ -33,7 +37,13 @@ ekstre ve audit geçmişi korunur.
   Tutar, Para Birimi, Yön, Provizyon. Formüller kabul edilmez.
 - Tarih: YYYY-MM-DD, DD.MM.YYYY veya DD/MM/YYYY. Tutar pozitif, en fazla iki
   ondalık basamaklı. Yön Giriş/Çıkış; TRY, USD, EUR, GBP açıkça belirtilir.
-- Farklı bankaların ham Excel kolonlarını otomatik eşleyen adaptörler yoktur.
+- Ziraat Bankası Hesap Hareketleri Excel dışa aktarımı doğrudan desteklenir.
+  Tarih, Fiş No, Açıklama, İşlem Tutarı, Bakiye kolonları tanınır. Görsel stiller
+  kullanılmaz; negatif tutar çıkış, pozitif tutar giriş, hesap başlığındaki TL
+  TRY olarak alınır (USD/EUR/GBP de desteklenir). Borç/alacak kontrol toplamları
+  okunan hareketlerle eşleşmezse dosyanın tamamı reddedilir. Fiş No provizyon
+  olarak kullanılmaz; orijinal dosyadan görülebilir. Bilinmeyen satırlar atlanmaz.
+  Diğer banka biçimleri için mevcut şablon kullanılmalıdır. Excel yapay zekâya gönderilmez.
 - PDF: mevcut vision sağlayıcısının ayrı ekstre profili, sayfa başına okuma.
   Şifreli, eksik okunmuş, geçersiz veya zorunlu alanları eksik çıktı reddedilir.
   Gerçek banka örnekleriyle doğruluk oranı henüz ölçülmemiştir. Yapay zekâ

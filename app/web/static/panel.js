@@ -3030,12 +3030,13 @@ function selectTab(name) {
   const label = document.querySelector('.tab[data-tab="' + name + '"]');
   if (label) document.getElementById('page-crumb').textContent = label.textContent;
   closeNavigation();
-  if (['price-changes', 'month-end', 'help'].includes(name)) {
+  if (['price-changes', 'month-end', 'help', 'finance'].includes(name)) {
     state.tab = name;
     document.querySelectorAll('[data-tab-panel]').forEach(p => { p.hidden = p.dataset.tabPanel !== name; });
     document.querySelectorAll('.tab[data-tab]').forEach(b => { const active = b.dataset.tab === name; b.classList.toggle('is-active', active); if (active) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current'); });
     document.querySelector('.filters').hidden = true;
     showError('');
+    if (name === 'finance') document.dispatchEvent(new CustomEvent('finance:open'));
     if (name === 'month-end') { loadCleanup(); document.getElementById('month-access-note').textContent = 'Arşiv indirme işletme sahibine açıktır.'; }
     return;
   }

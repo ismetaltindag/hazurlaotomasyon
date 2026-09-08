@@ -69,6 +69,10 @@ def read_excel(content):
             entries = archive.infolist()
             if len(entries)>500 or sum(x.file_size for x in entries)>24*1024*1024 or any(x.file_size>8*1024*1024 or x.file_size/max(x.compress_size,1)>200 for x in entries):
                 raise ValueError('Excel dosyasının açılmış boyutu sınırı aşıyor.')
+            from app.services.bank_excel import read_bank_export
+            bank_rows = read_bank_export(archive, clean_row, folded, MAX_ROWS)
+            if bank_rows is not None:
+                return bank_rows
             for name in archive.namelist():
                 if name.startswith('xl/worksheets/') and name.endswith('.xml'):
                     with archive.open(name) as xml:

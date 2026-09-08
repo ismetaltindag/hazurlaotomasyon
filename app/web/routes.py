@@ -44,6 +44,8 @@ logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/panel", tags=["panel"])
 from app.web.statements import router as statement_router
 router.include_router(statement_router)
+from app.web.finance_report import router as finance_router
+router.include_router(finance_router)
 
 TEMPLATES = Path(__file__).parent / "templates"
 

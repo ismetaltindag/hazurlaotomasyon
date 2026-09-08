@@ -6,6 +6,7 @@
 <meta name="robots" content="noindex, nofollow">
 <title>{{BUSINESS}} · İşletme Paneli</title>
 <link rel="stylesheet" href="/panel/static/panel.css?v=20260907-1">
+<link rel="stylesheet" href="/panel/static/finance.css?v=20260907-1">
 </head>
 <body>
 <div class="viz-root" id="app">
@@ -27,6 +28,7 @@
     <button type="button" class="tab" data-tab="expenses">Belgeler</button>
     <button type="button" class="tab" data-tab="price-changes">Fiyat Değişimleri</button>
     <button type="button" class="tab" data-tab="ledger">Tedarikçiler</button>
+    <button type="button" class="tab" data-tab="finance">Finans Raporu</button>
     <button type="button" class="tab" data-tab="month-end">Ay Sonu</button>
     <div class="sidebar-bottom">
     <details class="nav-tools"><summary>Diğer Araçlar</summary>
@@ -221,6 +223,8 @@
       </div>
     </section>
 
+    <p class="card-note">Aylık ekstre analizini ayrı Finans Raporu ekranında takip edebilirsin.</p><button type="button" class="ghost-btn" data-go="finance">Finans Raporunu aç</button>
+    <details class="document-tools"><summary>Önceki ekstre eşleştirme aracı</summary>
     <section class="card" id="statement-workspace">
       <div class="card-head"><div><h2 class="card-title">Kart ekstresi / Banka dökümü</h2><p class="card-note">Hareketleri kontrol et, mevcut giderlerle eşleştir. Gider ve cari toplamları değişmez.</p></div></div>
       <div class="card-body">
@@ -230,13 +234,13 @@
           <label>Excel veya PDF<input type="file" id="statement-file" accept=".xlsx,.pdf" required></label>
           <button type="submit" class="primary-btn" id="statement-start">Yükle ve önizle</button>
         </form>
-        <p class="card-note">En fazla 8 MB, 300 hareket; PDF en fazla 10 sayfa. Excel için <a href="/panel/api/ekstreler/sablon">boş şablonu indir</a>. Tarih, açıklama, pozitif tutar, para birimi ve Giriş/Çıkış yönü zorunlu; provizyon isteğe bağlı.</p>
+        <p class="card-note">En fazla 8 MB, 300 hareket; PDF en fazla 10 sayfa. Ziraat Bankası Hesap Hareketleri Excel dosyanı doğrudan yükleyebilirsin. Diğer biçimler için <a href="/panel/api/ekstreler/sablon">boş şablonu indir</a>. Şablonda tarih, açıklama, pozitif tutar, para birimi ve Giriş/Çıkış yönü zorunlu; provizyon isteğe bağlı.</p>
         <p class="card-note">PDF okumaları yapay zekâ ile hazırlanır; hareketleri orijinal ekstreyle karşılaştırarak onaylayın. Tam kart numarası yerine hesap/kart takma adı kullanın.</p>
         <p id="statement-message" role="status" aria-live="polite"></p>
         <div class="statement-history"><label>Yüklenen ekstreler<select id="statement-history"><option value="">Ekstre seçin</option></select></label><button type="button" class="ghost-btn" id="statement-refresh">Listeyi yenile</button></div>
         <div id="statement-detail" aria-live="polite"></div>
       </div>
-    </section>
+    </section></details>
     </details>
     <details class="document-tools"><summary>Gider raporları ve kayıt düzenleme</summary>
     <!-- Karar bekleyen fişler. Dönem filtresine bilerek bağlı değil; bekleyen
@@ -642,6 +646,30 @@
   </div><!-- /Cari -->
 
 
+  <div class="tab-panel finance-module" data-tab-panel="finance" hidden>
+    <div class="page-heading"><div><p class="eyebrow">BANKA VE KART ANALİZİ</p><h1>Finans Raporu</h1><p>Aylık para hareketlerini gör, karşı tarafları bir kez tanıt.</p></div><button type="button" class="primary-btn" id="finance-upload-open">+ Ekstre Yükle</button></div>
+    <details id="finance-upload" class="card finance-upload">
+      <summary>Excel veya PDF ekstre yükle</summary>
+      <form id="finance-upload-form" class="statement-form">
+        <label>Ekstre türü<select id="finance-kind"><option value="bank">Banka hesap dökümü</option><option value="card">Kredi kartı ekstresi</option></select></label>
+        <label>Hesap / kart adı<input id="finance-account-name" list="finance-account-names" required minlength="2" maxlength="80" placeholder="Örn. Ziraat işletme hesabı"><datalist id="finance-account-names"></datalist></label>
+        <label>Excel veya PDF<input type="file" id="finance-file" accept=".xlsx,.pdf" required></label>
+        <button type="submit" class="primary-btn" id="finance-upload-submit">Yükle ve raporu aç</button>
+      </form>
+      <p class="card-note">Aynı hesap için her yüklemede aynı adı kullan. Ziraat Hesap Hareketleri Excel'i doğrudan desteklenir; diğer Excel biçimleri için <a href="/panel/api/ekstreler/sablon">şablonu indir</a>. En fazla 8 MB, 300 hareket ve PDF için 10 sayfa.</p>
+      <p class="card-note">PDF yapay zekâ ile okunur; okunan hareketlerin doğruluğunu orijinal ekstreyle karşılaştır. Yükleme mevcut gider ve tedarikçi hesaplarını değiştirmez.</p>
+      <p id="finance-upload-message" role="status" aria-live="polite"></p>
+    </details>
+    <form id="finance-filters" class="card finance-filters">
+      <label>Ay<input id="finance-month" type="month" required></label>
+      <label>Hesap / kart<select id="finance-account" required><option value="">Hesap seçin</option></select></label>
+      <label>Para birimi<select id="finance-currency"><option>TRY</option></select></label>
+      <button type="submit" class="ghost-btn">Raporu göster</button>
+    </form>
+    <p id="finance-status" role="status" aria-live="polite"></p>
+    <div id="finance-results" aria-live="polite"></div>
+  </div>
+
   <div class="tab-panel" data-tab-panel="price-changes" hidden><div class="page-heading"><div><h1>Fiyat Değişimleri</h1><p>Alış fiyatlarını kaynaklarıyla kontrol et.</p></div></div><section class="card empty-state"><h2>Karşılaştırma görünümü henüz hazır değil.</h2><p>Dönem ortalaması, son alış fiyatı değildir. Bu nedenle mevcut ortalamalardan fiyat artışı üretmiyoruz.</p><button type="button" class="primary-btn" data-go="products">Mevcut birim fiyatlarını aç</button></section></div>
   <div class="tab-panel" data-tab-panel="month-end" hidden><div class="page-heading"><div><h1>Ay Sonu</h1><p>Belgelerini muhasebecine teslim etmek için hazırla.</p></div></div><section class="card empty-state"><h2>Aylık Excel ve belge PDF paketi</h2><p>Mevcut Telegram botunda /muhasebe komutuyla ayını seçip paketi alabilirsin. Paneldeki arşiv, seçtiğin tarihten önceki kayıtları ve orijinal belgeleri ZIP olarak indirir; kayıtlarını silmez.</p><p id="month-access-note" role="status">Arşiv erişimi kontrol ediliyor…</p></section>    <section class="card" data-card="cleanup" hidden>
       <div class="card-head">
@@ -702,7 +730,8 @@
     <div class="drawer-body" id="drawer-body"></div>
   </aside>
 </div>
-<script src="/panel/static/panel.js?v=20260907-1"></script>
+<script src="/panel/static/panel.js?v=20260907-finance-1"></script>
 <script src="/panel/static/statements.js?v=20260907-1"></script>
+<script src="/panel/static/finance.js?v=20260907-1"></script>
 </body>
 </html>
