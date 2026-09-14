@@ -89,6 +89,28 @@ EXTRACTION_JSON_SCHEMA: dict = {
         },
         "warnings": {"type": "array", "items": {"type": "string"}},
         "raw_text_summary": {"type": ["string", "null"]},
+        "z_report_data": {
+            "anyOf": [
+                {"type": "object", "additionalProperties": False,
+                 "properties": {
+                     "document_label": {"type": ["string", "null"]},
+                     "report_date": {"type": ["string", "null"]},
+                     "z_number": {"type": ["string", "null"]},
+                     "gross_total_raw": {"type": ["string", "null"]},
+                     "vat_total_raw": {"type": ["string", "null"]},
+                     "subtotal_raw": {"type": ["string", "null"]},
+                     "ticket_count": {"type": ["integer", "null"]},
+                     "payment_breakdown": {"type": "object", "additionalProperties": False,
+                         "properties": {
+                             "cash_raw": {"type": ["string", "null"]},
+                             "card_raw": {"type": ["string", "null"]},
+                             "meal_card_raw": {"type": ["string", "null"]},
+                             "other_raw": {"type": ["string", "null"]},
+                         }},
+                 }},
+                {"type": "null"},
+            ]
+        },
     },
     "required": [
         "is_supported_document",
@@ -99,6 +121,7 @@ EXTRACTION_JSON_SCHEMA: dict = {
         "grand_total_raw",
         "field_confidence",
         "warnings",
+        "z_report_data",
     ],
 }
 
@@ -122,6 +145,8 @@ is_supported_document=false döndür; warnings içinde gördüğün kanıtı bel
 Tedarikçi, alış tutarı ve ürün satırı çıkarma; bunlar gelir olabilir.
 - Belirsiz bir raporu gider olarak doldurma: unsupported ve açıklayıcı uyarı
 döndür. Normal bir alış fişini yalnızca Z NO/EKÜ bulunduğu için reddetme.
+
+For a confirmed Z report, populate z_report_data with the daily report fields when safely readable; never use cumulative/lifetime totals as gross_total_raw, and return null when daily revenue or date is uncertain.
 
 Kurallar:
 - Para tutarlarını OKUDUĞUN HAM haliyle döndür (ör. "2.840,50 TL" -> "2.840,50"). \

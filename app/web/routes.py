@@ -765,7 +765,7 @@ async def import_recipes(
         )
 
     if report.applied:
-        logger.warning(
+        logger.exception(
             "Reçete içe aktarıldı (%s): %s", person.name, report.summary()
         )
 
@@ -1106,7 +1106,8 @@ async def reclassify_as_income(
             status_code=409,
         )
 
-    stored = svc.stored_file(receipt)
+    result = income.cached_z_result(receipt)
+    stored = svc.stored_file(receipt) if result is None else True
     if stored is None:
         return JSONResponse(
             {
@@ -1116,15 +1117,17 @@ async def reclassify_as_income(
             status_code=409,
         )
 
-    content, mime_type = stored
+    if result is None:
+        content, mime_type = stored
     await session.commit()  # Do not hold a read transaction during the AI request.
     # Okuma önce, silme sonra: okuma patlarsa gider kaydı yerinde kalır.
     try:
-        result = await _vision_provider().extract(
-            content=content, mime_type=mime_type, profile=INCOME_PROFILE
-        )
+        if result is None:
+            result = await _vision_provider().extract(
+                content=content, mime_type=mime_type, profile=INCOME_PROFILE
+            )
     except Exception:  # noqa: BLE001 — sağlayıcı/ağ hatalarının hepsi
-        logger.warning("Panelden gün sonu dönüştürmesi: okuma başarısız (fiş %s)", receipt_id)
+        logger.exception("Panelden gün sonu dönüştürmesi: okuma başarısız (fiş %s)", receipt_id)
         return JSONResponse(
             {"error": "Belge okunamadı; hiçbir kayıt değişmedi. Yeniden deneyin."},
             status_code=502,

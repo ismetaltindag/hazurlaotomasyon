@@ -61,6 +61,20 @@ PAYMENT_FIELDS: tuple[tuple[str, str, str], ...] = (
 BREAKDOWN_TOLERANCE = Decimal("1.00")
 
 
+def cached_z_result(receipt: Receipt) -> ExtractionResult | None:
+    """Adapt a sufficiently rich expense extraction into income extraction data."""
+    raw = receipt.raw_extraction or {}
+    z = raw.get("z_report_data")
+    if raw.get("document_type") != "z_report" or not isinstance(z, dict):
+        return None
+    if not z.get("report_date") or not z.get("gross_total_raw"):
+        return None
+    data = dict(z)
+    data.update({"is_z_report": True, "readability": raw.get("readability", "good"),
+                 "warnings": list(raw.get("warnings") or [])})
+    return ExtractionResult(data=data, model_used="cached", confidence=receipt.field_confidence or {})
+
+
 # --------------------------------------------------------------------------- #
 # Belge oluşturma
 # --------------------------------------------------------------------------- #
@@ -325,7 +339,8 @@ async def reclassify_as_income(
             action="reclassify_to_income",
             receipt_id=receipt.id,
             old=old,
-            new={"kind": ReceiptKind.income.value, "deleted_line_items": line_count or 0},
+            new={"kind": ReceiptKind.income.value, "deleted_line_items": line_count or 0,
+                 "extraction_source": "cached" if result.model_used == "cached" else "vision_fallback"},
         )
         # Gelir taslağını asıl yazan yer yine `apply_extraction` — ikinci bir
         # okuma/yazma yolu açılmıyor ki iki yerden farklı sonuç çıkmasın.

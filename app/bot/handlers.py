@@ -579,20 +579,26 @@ async def _reclassify_to_income(update: Update, receipt_id: int) -> None:
         person_id = person.id
         stored = svc.stored_file(receipt)
 
-    if stored is None:
+    async with SessionLocal() as cache_session:
+        cached = income.cached_z_result(await cache_session.get(Receipt, receipt_id))
+    if stored is None and cached is None:
         await query.edit_message_text(
             "Belgenin dosyası diskte bulunamadı, gün sonu olarak okuyamıyorum.\n"
             "Raporu yeniden fotoğraflayıp /gunsonu ile gönderin."
         )
         return
 
-    content, mime_type = stored
+    if cached is not None:
+        result = cached
+    else:
+        content, mime_type = stored
     await query.edit_message_text("Gün sonu raporu olarak okunuyor…")
 
     try:
-        result = await _provider.extract(
-            content=content, mime_type=mime_type, note=None, profile=INCOME_PROFILE
-        )
+        if cached is None:
+            result = await _provider.extract(
+                content=content, mime_type=mime_type, note=None, profile=INCOME_PROFILE
+            )
     except Exception:
         logger.exception("Gün sonu dönüştürmesinde okuma başarısız (fiş %s)", receipt_id)
         await query.message.reply_text(

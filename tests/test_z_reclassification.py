@@ -18,6 +18,7 @@ from app.services import income, expense
 from app.web import api, auth, routes
 from app.vision.base import ExtractionResult
 from app.vision.schema_income import INCOME_PROFILE
+from app.vision.schema import EXPENSE_PROFILE
 
 
 def result(**changes):
@@ -278,3 +279,81 @@ async def test_telegram_staff_conversion_requires_manager_approval(env, monkeypa
     actions = [button.callback_data for row in keyboard.inline_keyboard for button in row]
     assert "incsub:1" in actions
     assert "incok:1" not in actions
+
+
+def cached_expense_data(**z_changes):
+    z = {"document_label": "YÖNETİCİ FİŞİ", "report_date": "2026-09-13",
+         "gross_total_raw": "2.400,00", "vat_total_raw": "400",
+         "subtotal_raw": "2000", "z_number": "123", "ticket_count": 20,
+         "payment_breakdown": {"cash_raw": "1000", "card_raw": "1400"}}
+    z.update(z_changes)
+    return {"document_type": "z_report", "readability": "good",
+            "warnings": [], "z_report_data": z}
+
+
+@pytest.mark.asyncio
+async def test_panel_uses_sufficient_cached_z_data_without_provider(env, monkeypatch):
+    factory, original = env
+    async with factory() as session:
+        receipt = await session.get(Receipt, 1)
+        receipt.raw_extraction = cached_expense_data()
+        receipt.model_used = "claude"
+        await session.commit()
+    app = FastAPI(); app.include_router(routes.router)
+    async def db():
+        async with factory() as session: yield session
+    app.dependency_overrides[get_session] = db
+    provider = SimpleNamespace(extract=AsyncMock())
+    monkeypatch.setattr(routes, "_vision_provider", lambda: provider)
+    monkeypatch.setattr(routes, "_sync_sheets", AsyncMock(return_value=""))
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        client.cookies.set(auth.COOKIE_NAME, auth.sign_session(auth.PanelUser(1, 123, "Owner", Role.admin)))
+        response = await client.post("/panel/api/fis/1/gun-sonu")
+    assert response.status_code == 200
+    provider.extract.assert_not_called()
+    async with factory() as session:
+        assert (await session.get(Receipt, 1)).kind is ReceiptKind.income
+        assert (await session.get(Receipt, 1)).status is ReceiptStatus.pending_approval
+        assert await session.scalar(select(func.count()).select_from(DailyIncome)) == 1
+        assert await session.scalar(select(ExpenseRecord)) is None
+        assert await session.scalar(select(LineItem)) is None
+    assert original.exists()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("z_changes", [{"gross_total_raw": ""}, {"report_date": ""}])
+async def test_incomplete_cached_z_data_falls_back_to_vision(env, monkeypatch, z_changes):
+    factory, _ = env
+    async with factory() as session:
+        receipt = await session.get(Receipt, 1)
+        receipt.raw_extraction = cached_expense_data(**z_changes)
+        await session.commit()
+    provider = SimpleNamespace(extract=AsyncMock(return_value=result()))
+    monkeypatch.setattr(routes, "_vision_provider", lambda: provider)
+    app = FastAPI(); app.include_router(routes.router)
+    async def db():
+        async with factory() as session: yield session
+    app.dependency_overrides[get_session] = db
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        client.cookies.set(auth.COOKIE_NAME, auth.sign_session(auth.PanelUser(1, 123, "Owner", Role.admin)))
+        response = await client.post("/panel/api/fis/1/gun-sonu")
+    assert response.status_code == 200
+    provider.extract.assert_awaited_once()
+    assert provider.extract.call_args.kwargs["profile"] is INCOME_PROFILE
+
+
+def test_expense_profile_exposes_nullable_z_report_data():
+    prop = EXPENSE_PROFILE.json_schema["properties"]["z_report_data"]
+    assert any(option.get("type") == "null" for option in prop["anyOf"])
+    fields = prop["anyOf"][0]["properties"]
+    assert {"document_label", "report_date", "z_number", "gross_total_raw",
+            "vat_total_raw", "subtotal_raw", "ticket_count", "payment_breakdown"} <= set(fields)
+
+
+def test_legacy_and_malformed_cache_are_unusable(env=None):
+    receipt = Receipt(raw_extraction={"document_type": "z_report"})
+    assert income.cached_z_result(receipt) is None
+    receipt.raw_extraction = cached_expense_data(gross_total_raw="")
+    assert income.cached_z_result(receipt) is None
+    receipt.raw_extraction = cached_expense_data(report_date="")
+    assert income.cached_z_result(receipt) is None
