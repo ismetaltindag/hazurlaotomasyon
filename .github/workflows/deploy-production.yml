@@ -1,0 +1,91 @@
+name: Test and deploy production
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: production-deploy
+  cancel-in-progress: false
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt -r requirements-dev.txt
+
+      - name: Run tests
+        run: pytest -q
+
+  deploy:
+    needs: test
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: production
+    steps:
+      - name: Checkout tested commit
+        uses: actions/checkout@v4
+
+      - name: Configure SSH
+        env:
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+        run: |
+          set -euo pipefail
+          test -n "$DEPLOY_SSH_KEY"
+          test -n "$DEPLOY_HOST"
+          install -d -m 700 ~/.ssh
+          printf '%s\n' "$DEPLOY_SSH_KEY" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+          ssh-keyscan -H "$DEPLOY_HOST" >> ~/.ssh/known_hosts
+
+      - name: Package release
+        run: |
+          set -euo pipefail
+          tar \
+            --exclude=.git \
+            --exclude=.github \
+            --exclude=.env \
+            --exclude='deploy/*.env' \
+            --exclude='data' \
+            --exclude='backups' \
+            -czf /tmp/haz-release.tar.gz .
+
+      - name: Upload release
+        env:
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
+        run: |
+          set -euo pipefail
+          USER_NAME="${DEPLOY_USER:-root}"
+          scp -i ~/.ssh/deploy_key /tmp/haz-release.tar.gz "$USER_NAME@$DEPLOY_HOST:/tmp/haz-release-${GITHUB_SHA}.tar.gz"
+
+      - name: Deploy and verify
+        env:
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
+        run: |
+          set -euo pipefail
+          USER_NAME="${DEPLOY_USER:-root}"
+          ssh -i ~/.ssh/deploy_key "$USER_NAME@$DEPLOY_HOST" "bash -s" <<EOF
+          set -Eeuo pipefail
+          RELEASE_DIR="/tmp/haz-release-${GITHUB_SHA}"
+          ARCHIVE="/tmp/haz-release-${GITHUB_SHA}.tar.gz"
+          rm -rf "\$RELEASE_DIR"
+          mkdir -p "\$RELEASE_DIR"
+          tar -xzf "\$ARCHIVE" -C "\$RELEASE_DIR"
+          bash "\$RELEASE_DIR/deploy/ci-deploy.sh" "\$RELEASE_DIR" /opt/haz "${GITHUB_SHA}"
+          rm -rf "\$RELEASE_DIR" "\$ARCHIVE"
+          EOF
