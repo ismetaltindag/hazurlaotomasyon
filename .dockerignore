@@ -32,3 +32,6 @@ __pycache__/
 .pytest_cache/
 .idea/
 .vscode/
+
+# Local code index
+.astra/

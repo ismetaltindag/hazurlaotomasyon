@@ -33,6 +33,7 @@ from app.db.models import (
     Personnel,
     Supplier,
     SupplierAlias,
+    SupplierDebt,
     SupplierMergeSuggestion,
 )
 from app.services import supplier as norm
@@ -273,6 +274,11 @@ async def accept_merge(
 
     source_name = source.name
 
+    # Manual account debts follow the same canonical supplier as documents.
+    await session.execute(
+        update(SupplierDebt).where(SupplierDebt.supplier_id == source.id)
+        .values(supplier_id=target.id)
+    )
     # Gider kayıtlarını taşı
     await session.execute(
         update(ExpenseRecord)

@@ -146,3 +146,36 @@ async def test_document_response_cannot_bypass_revocation_via_cache(panel):
     assert response.headers['cache-control'] == 'no-store'
     await change(factory, is_active=False)
     assert (await client.get('/panel/fis/1/gorsel')).status_code == 401
+
+
+@pytest.mark.asyncio
+async def test_manual_debt_api_without_opening(panel):
+    from app.db.models import Supplier
+    client, factory = panel
+    async with factory() as session:
+        supplier = Supplier(name="Test", normalized_name="test")
+        session.add(supplier)
+        await session.commit()
+        supplier_id = supplier.id
+    response = await client.post("/panel/api/cari/borc", json={"supplier_id": supplier_id, "amount": "750", "note": "Elle kayıt"})
+    assert response.status_code == 200
+    body = response.json()
+    assert body["balance"]["opening"]["value"] is None
+    assert body["balance"]["balance"]["value"] == 750
+    debt_id = body["debts"][0]["id"]
+    response = await client.post("/panel/api/cari/odeme", json={"supplier_id": supplier_id, "amount": "250"})
+    assert response.status_code == 200
+    assert response.json()["balance"]["balance"]["value"] == 500
+    response = await client.post(f"/panel/api/cari/borc/{debt_id}/sil")
+    assert response.status_code == 200
+    assert response.json()["balance"]["balance"]["value"] == -250
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("role", [Role.staff, Role.manager])
+async def test_manual_debt_permissions(panel, role):
+    client, factory = panel
+    await change(factory, role=role)
+    response = await client.post("/panel/api/cari/borc", json={"supplier_id": 999, "amount": "100"})
+    assert response.status_code in ((401, 403) if role == Role.staff else (400,))
+    assert (await client.post("/panel/api/cari/borc/999/sil")).status_code in (401, 403)

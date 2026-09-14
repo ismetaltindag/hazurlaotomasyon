@@ -28,7 +28,7 @@ from sqlalchemy import Select, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.enums import ReceiptStatus
-from app.db.models import LineItem, Product, Receipt, Supplier
+from app.db.models import ExpenseRecord, LineItem, Product, Receipt, Supplier
 
 CENT = Decimal("0.0001")
 
@@ -141,6 +141,70 @@ async def _last_purchase(
         quantity=Decimal(str(item.quantity)) if item.quantity is not None else None,
         unit=item.unit,
     )
+
+
+async def comparable_changes(session: AsyncSession, *, start: datetime, end: datetime) -> dict:
+    """Latest two approved purchase documents per product/supplier, batched.
+
+    Rank BEFORE testing comparability: never skip a newer incompatible price
+    to manufacture a change against an older price. Ambiguous multiple lines
+    per document and package/adet units are deliberately not compared.
+    Existing weighted-average and manual-price behavior is unchanged.
+    """
+    from app.services import report as rpt
+
+    ranked = select(
+        LineItem.id.label('item_id'),
+        func.dense_rank().over(
+            partition_by=(LineItem.product_id, LineItem.supplier_id),
+            order_by=(LineItem.document_date.desc(), LineItem.receipt_id.desc()),
+        ).label('position'),
+    ).where(*priced_filters(), LineItem.document_date < end).subquery()
+    rows = (await session.execute(
+        select(LineItem, Product.name, Supplier.name, ExpenseRecord.currency)
+        .join(ranked, ranked.c.item_id == LineItem.id)
+        .join(Product, Product.id == LineItem.product_id)
+        .join(Supplier, Supplier.id == LineItem.supplier_id)
+        .join(ExpenseRecord, ExpenseRecord.receipt_id == LineItem.receipt_id)
+        .where(ranked.c.position <= 2, Product.merged_into_id.is_(None), Supplier.merged_into_id.is_(None))
+        .order_by(LineItem.document_date.desc(), LineItem.receipt_id.desc(), LineItem.id.desc())
+    )).all()
+    groups = {}
+    for row in rows:
+        groups.setdefault((row[0].product_id, row[0].supplier_id), []).append(row)
+    changes, excluded = [], 0
+    for rows in groups.values():
+        current, product_name, supplier_name, currency = rows[0]
+        if rpt.as_local(current.document_date) < rpt.as_local(start):
+            continue
+        if len(rows) != 2:
+            excluded += 1
+            continue
+        previous, _, _, previous_currency = rows[1]
+        if (current.receipt_id == previous.receipt_id
+            or current.unit not in ('kg', 'lt') or current.unit != previous.unit
+            or currency != 'TRY' or currency != previous_currency
+            or current.vat_included is None or previous.vat_included is None
+            or current.vat_included != previous.vat_included
+            or current.vat_rate is None or current.vat_rate != previous.vat_rate
+            or previous.unit_price <= 0 or current.unit_price <= 0):
+            excluded += 1
+            continue
+        if current.unit_price == previous.unit_price:
+            continue
+        changes.append(dict(
+            product_id=current.product_id, product_name=product_name,
+            supplier_id=current.supplier_id, supplier_name=supplier_name,
+            unit=current.unit, currency=currency, comparable=True,
+            vat_included=current.vat_included, vat_rate=current.vat_rate,
+            previous_price=previous.unit_price, current_price=current.unit_price,
+            percentage_change=rpt.change_percent(current.unit_price, previous.unit_price),
+            previous_date=rpt.as_local(previous.document_date).date().isoformat(),
+            current_date=rpt.as_local(current.document_date).date().isoformat(),
+            previous_receipt_id=previous.receipt_id, current_receipt_id=current.receipt_id,
+        ))
+    changes.sort(key=lambda row: (-abs(row['percentage_change']), row['product_id'], row['supplier_id']))
+    return {'rows': changes[:10], 'total': len(changes), 'excluded_pairs': excluded}
 
 
 async def product_price(

@@ -362,12 +362,14 @@ async def _one(
             receipt_id=receipt_id,
         )
 
-    if not result.data.get("is_supported_document", False):
+    if result.data.get("document_type") == "z_report" or not result.data.get("is_supported_document", False):
         warns = "; ".join(result.data.get("warnings", [])) or "desteklenmeyen belge"
+        if result.data.get("document_type") == "z_report":
+            warns = "Gün sonu raporu: gider kaydedilmedi. Belge detayında gün sonu olarak okuyun."
         async with SessionLocal() as session:
             bad = await session.get(Receipt, receipt_id)
             if bad is not None:
-                bad.status = ReceiptStatus.quality_check_failed
+                bad.status = ReceiptStatus.needs_information if result.data.get("document_type") == "z_report" else ReceiptStatus.quality_check_failed
                 bad.raw_extraction = result.data
                 await session.commit()
         return EntryResult(

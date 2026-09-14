@@ -16,7 +16,13 @@ from telegram.ext import (
 
 from app.bot import keyboards
 from app.bot import net
-from app.core.enums import MergeStatus, PaymentMethod, ReceiptStatus, Role
+from app.core.enums import (
+    MergeStatus,
+    PaymentMethod,
+    ReceiptKind,
+    ReceiptStatus,
+    Role,
+)
 from app.db.models import (
     DailyIncome,
     ExpenseRecord,
@@ -60,7 +66,10 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         )
         return
     text = f"Merhaba {person.name}. Fiş/fatura fotoğrafı veya PDF gönderebilirsiniz."
-    text += "\n\n/gunsonu — gün sonu (Z) raporu gönder"
+    text += (
+        "\n\n/gunsonu — gün sonu raporu gönder"
+        "\n     (Z raporu, yönetici fişi, mali rapor — hepsi olur)"
+    )
     if person.role in {Role.admin, Role.manager}:
         text += "\n\n/rapor — onaylanmış giderlerin özeti ve Excel dosyası."
         text += "\n/muhasebe — muhasebeciye gidecek aylık paket (PDF + Excel)"
@@ -243,12 +252,15 @@ AWAITING_INCOME = "awaiting_income"
 
 
 async def gunsonu(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    """Sıradaki fotoğrafın gün sonu (Z) raporu olduğunu işaretler.
+    """Sıradaki fotoğrafın gün sonu raporu olduğunu işaretler.
 
-    Otomatik tip tespiti bilerek yok: bir Z raporunu fiş sanmak günün cirosunu
-    gider yazmak, bir fişi Z raporu sanmak da o günün cirosunu tek fişe
-    indirmek demek. İkisi de sessiz ve pahalı, bu yüzden tipi kullanıcı
-    söylüyor.
+    Tipi hâlâ **kullanıcı söylüyor**: bir gün sonu raporunu fiş sanmak günün
+    cirosunu gider yazmak, bir fişi gün sonu sanmak da o günün cirosunu tek
+    fişe indirmek demek. İkisi de sessiz ve pahalı.
+
+    Değişen şey: `/gunsonu` demeyi unutmak artık sessizce gidere yazılmakla
+    sonuçlanmıyor — gider okuması gün sonu raporunu tanıyıp reddediyor ve
+    düzeltme düğmesi sunuyor (bkz. `_reclassify_to_income`).
     """
     async with SessionLocal() as session:
         person = await svc.get_active_personnel(session, update.effective_user.id)
@@ -258,7 +270,10 @@ async def gunsonu(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 
     context.user_data[AWAITING_INCOME] = True
     await update.message.reply_text(
-        "Gün sonu (Z) raporunun fotoğrafını gönderin.\n\n"
+        "Gün sonu raporunun fotoğrafını gönderin.\n\n"
+        "Yazarkasanızın hangi çıktısı olursa olsun kabul ediyorum: "
+        "Z raporu, yönetici fişi, mali rapor, gün sonu bilgi fişi.\n"
+        "Önemli olan başlığı değil, günün satış toplamını basıyor olması.\n\n"
         "Vazgeçmek için /iptal yazın."
     )
 
@@ -289,11 +304,13 @@ async def on_document_or_photo(
         )
         return
 
+    person_id = person.id
+
     # İşaret **burada** tüketiliyor: akışın ilerisinde bir hata olsa bile
     # bayrak asılı kalmasın, yoksa kullanıcının bir sonraki fişi sessizce
     # ciro olarak okunur.
     if context.user_data.pop(AWAITING_INCOME, False):
-        await _handle_income_document(update, context, person_id=person.id)
+        await _handle_income_document(update, context, person_id=person_id)
         return
 
     # Dosyayı indir — geçici ağ hatasında yeniden dener (bkz. app/bot/net.py).
@@ -353,8 +370,18 @@ async def on_document_or_photo(
         await msg.reply_text("Belge okunamadı, teknik bir hata oluştu. Tekrar deneyin.")
         return
 
+    # Gün sonu raporu: gider kaydı OLUŞTURULMUYOR. Kaydedilirse işletmenin o
+    # günkü cirosu gider yazılır — `/gunsonu` demeyi unutmanın bedeli buydu.
+    if result.data.get("document_type") == "z_report":
+        await _offer_income_conversion(msg, receipt.id, result, person_id=person_id)
+        return
+
     if not result.data.get("is_supported_document", False):
         warns = "; ".join(result.data.get("warnings", [])) or "Desteklenmeyen belge."
+        # Durumu YAZIYORUZ: eskiden bu dal durumu güncellemeden dönüyordu ve
+        # fiş `received`ta takılı kalıyordu — ne panelde görünüyor ne de
+        # yeniden okuma listesinden çıkıyordu.
+        await _mark_unread(receipt.id, result, status=ReceiptStatus.needs_information)
         await msg.reply_text(f"Bu belge işlenemedi: {warns}")
         return
 
@@ -375,6 +402,54 @@ async def on_document_or_photo(
             text + "\n\nGöndermek için onaylayın:",
             reply_markup=keyboards.staff_confirm_kb(receipt.id),
         )
+
+
+async def _mark_unread(
+    receipt_id: int, result, *, status: ReceiptStatus
+) -> None:
+    """İşlenemeyen belgenin okuma çıktısını ve durumunu yazar.
+
+    Okuma çıktısını saklamak boşa değil: panelde "neden işlenemedi" sorusunun
+    tek cevabı `raw_extraction` içindeki uyarılar.
+    """
+    async with SessionLocal() as session:
+        receipt = await session.get(Receipt, receipt_id)
+        if receipt is None:
+            return
+        receipt.raw_extraction = result.data
+        receipt.field_confidence = result.confidence
+        receipt.model_used = result.model_used
+        receipt.status = status
+        await session.commit()
+
+
+async def _offer_income_conversion(msg, receipt_id: int, result, *, person_id: int) -> None:
+    """Gün sonu raporu tanındığında: gider yazma, düzeltme düğmesi sun."""
+    await _mark_unread(receipt_id, result, status=ReceiptStatus.needs_information)
+    async with SessionLocal() as session:
+        await svc.audit(
+            session,
+            actor_id=person_id,
+            action="detect_z_report",
+            receipt_id=receipt_id,
+            new={"warnings": [str(w) for w in (result.data.get("warnings") or [])]},
+        )
+        await session.commit()
+
+    seen = "; ".join(str(w) for w in (result.data.get("warnings") or []))
+    text = (
+        "📊 Bu belge bir **gün sonu raporu** gibi görünüyor (Z raporu / "
+        "yönetici fişi), gider belgesi değil.\n\n"
+        "**Gider olarak kaydetmedim.** Kaydetsem bugünün cironuz gider "
+        "yazılırdı.\n\n"
+    )
+    if seen:
+        text += f"Okuduğum: {seen}\n\n"
+    text += (
+        "Gün sonu raporu olarak okumam için düğmeye basın. Gerçekten bir "
+        "alış belgesiyse daha net bir fotoğraf gönderin."
+    )
+    await msg.reply_text(text, reply_markup=keyboards.z_report_offer_kb(receipt_id))
 
 
 async def _download(msg) -> tuple[bytes, str]:
@@ -416,6 +491,17 @@ async def _handle_income_document(
 
     async with SessionLocal() as session:
         person = await session.get(Personnel, person_id)
+        from app.services import duplicate
+        existing = await svc.find_duplicate(session, duplicate.sha256(content), None)
+        if existing:
+            if existing.kind is ReceiptKind.expense:
+                await msg.reply_text(
+                    "Bu belge daha önce fiş olarak yüklenmiş. Yeni kayıt açmadan gün sonuna çevirebilirsiniz.",
+                    reply_markup=keyboards.z_report_offer_kb(existing.id),
+                )
+            else:
+                await msg.reply_text("Bu gün sonu belgesi zaten kayıtlı. Yeni bir gelir kaydı oluşturmadım.")
+            return
         receipt = await income.create_receipt(session, person, content, mime_type)
         receipt_id = receipt.id
 
@@ -451,6 +537,98 @@ async def _handle_income_document(
     await msg.reply_text(
         text + "\n\nKritik alanlar okunamadı; bu rapor onaya gönderilemez. "
         "Daha net bir fotoğrafla /gunsonu tekrar deneyin."
+    )
+
+
+async def _reclassify_to_income(update: Update, receipt_id: int) -> None:
+    """"Bu bir gün sonu raporu" düğmesi (callback `toinc`).
+
+    Yetki kuralı: yönetici/işletme sahibi her belgeyi çevirebilir; personel
+    yalnızca **kendi yüklediği ve henüz onaylanmamış** belgeyi çevirebilir.
+    Onaylı bir gideri personelin silebilmesi, bu düğmeyi gider silme yoluna
+    çevirirdi.
+
+    Okuma **önce**, silme **sonra**: okuma patlarsa hiçbir kayıt değişmez ve
+    düğme yerinde kalır.
+    """
+    query = update.callback_query
+    async with SessionLocal() as session:
+        person = await svc.get_active_personnel(session, update.effective_user.id)
+        if not person:
+            await query.edit_message_text(UNAUTHORIZED)
+            return
+        receipt = await session.get(Receipt, receipt_id)
+        if receipt is None:
+            await query.edit_message_text("Kayıt bulunamadı.")
+            return
+        if receipt.kind is ReceiptKind.income:
+            await query.edit_message_text(
+                "Bu belge zaten gün sonu raporu olarak kayıtlı."
+            )
+            return
+
+        is_manager = person.role in {Role.admin, Role.manager}
+        owns_draft = (
+            receipt.uploader_id == person.id
+            and receipt.status is not ReceiptStatus.approved
+        )
+        if not (is_manager or owns_draft):
+            await query.edit_message_text(ONLY_MANAGERS)
+            return
+
+        person_id = person.id
+        stored = svc.stored_file(receipt)
+
+    if stored is None:
+        await query.edit_message_text(
+            "Belgenin dosyası diskte bulunamadı, gün sonu olarak okuyamıyorum.\n"
+            "Raporu yeniden fotoğraflayıp /gunsonu ile gönderin."
+        )
+        return
+
+    content, mime_type = stored
+    await query.edit_message_text("Gün sonu raporu olarak okunuyor…")
+
+    try:
+        result = await _provider.extract(
+            content=content, mime_type=mime_type, note=None, profile=INCOME_PROFILE
+        )
+    except Exception:
+        logger.exception("Gün sonu dönüştürmesinde okuma başarısız (fiş %s)", receipt_id)
+        await query.message.reply_text(
+            "Rapor okunamadı, teknik bir hata oluştu. **Hiçbir kayıt "
+            "değişmedi**; tekrar deneyebilirsiniz.",
+            reply_markup=keyboards.z_report_offer_kb(receipt_id),
+        )
+        return
+
+    async with SessionLocal() as session:
+        receipt = await session.get(Receipt, receipt_id)
+        person = await session.get(Personnel, person_id)
+        try:
+            draft = await income.reclassify_as_income(session, receipt, person, result)
+        except income.ReclassifyError as exc:
+            await query.message.reply_text(str(exc))
+            return
+        text = income.draft_text(draft)
+        status = receipt.status
+        # Gider kaydı silindi: tabloda kalan satır artık var olmayan bir gideri
+        # gösteriyor olurdu.
+        note = await _sync_sheets(session, receipt_id)
+
+    head = "✅ Belge gün sonu raporuna çevrildi, gider kaydı silindi.\n\n"
+    if status == ReceiptStatus.pending_approval:
+        await query.message.reply_text(
+            head + text + "\n\nGün sonu kaydı için karar verin:" + note,
+            reply_markup=(keyboards.income_decision_kb(receipt_id)
+                          if person.role in {Role.admin, Role.manager}
+                          else keyboards.income_confirm_kb(receipt_id)),
+        )
+        return
+
+    await query.message.reply_text(
+        head + text + "\n\nKritik alanlar (ciro/tarih) okunamadı; bu rapor "
+        "onaya gönderilemez. Daha net bir fotoğrafla /gunsonu deneyin." + note
     )
 
 
@@ -615,6 +793,11 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
         # parts[1] öneri id'si — fiş id'si değil
         await _decide_merge(update, int(parts[1]), accept=parts[2] == "1")
         return
+    if action == "toinc":
+        # Ayrı ele alınıyor: AI okuması saniyeler sürüyor, aşağıdaki ortak blok
+        # bu süre boyunca DB oturumunu açık tutardı.
+        await _reclassify_to_income(update, int(parts[1]))
+        return
 
     receipt_id = int(parts[1])
 
@@ -626,6 +809,17 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
         receipt = await session.get(Receipt, receipt_id)
         if not receipt:
             await query.edit_message_text("Kayıt bulunamadı.")
+            return
+
+        # Old Telegram buttons remain clickable after reclassification.
+        expense_actions = {"pay", "submit", "approve", "reject", "edit", "medit"}
+        income_actions = {"incsub", "inccan", "incok", "incno"}
+        if ((action in expense_actions and receipt.kind is ReceiptKind.income)
+                or (action in income_actions and receipt.kind is not ReceiptKind.income)):
+            await query.edit_message_text("Belgenin türü değişti; güncel kayıt üzerinden işlem yapın.")
+            return
+        if action == "incsub" and receipt.status is not ReceiptStatus.pending_approval:
+            await query.edit_message_text("Bu gün sonu raporu onaya hazır değil.")
             return
 
         if action == "pay":
@@ -688,7 +882,11 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
             if person.role not in {Role.admin, Role.manager}:
                 await query.edit_message_text(ONLY_MANAGERS)
                 return
-            record = await income.approve(session, receipt, person)
+            try:
+                record = await income.approve(session, receipt, person)
+            except income.ReclassifyError as exc:
+                await query.edit_message_text(str(exc))
+                return
             # Ciro Google Sheets'e yazılmıyor: tablonun sütun düzeni gider
             # satırı için kurulu, gelir satırı oraya sığmıyor. Karıştırmak
             # tablodaki toplamı anlamsız yapardı.

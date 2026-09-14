@@ -20,6 +20,23 @@ def payment_method_kb(receipt_id: int) -> InlineKeyboardMarkup:
     )
 
 
+def as_income_button(receipt_id: int) -> InlineKeyboardButton:
+    """"Bu belge gün sonu raporu" düğmesi — callback: toinc:<fiş id>.
+
+    Her gider taslağının altında duruyor çünkü aynı fotoğrafı `/gunsonu` ile
+    tekrar göndermek işe yaramıyor (SHA-256 mükerrer kontrolüne takılıyor).
+    Yanlış tipte okunmuş bir belgeyi düzeltmenin tek yolu bu düğme.
+    """
+    return InlineKeyboardButton(
+        "📊 Bu bir gün sonu (Z) raporu", callback_data=f"toinc:{receipt_id}"
+    )
+
+
+def z_report_offer_kb(receipt_id: int) -> InlineKeyboardMarkup:
+    """Okuma "bu bir gün sonu raporu" dediğinde gösterilen tek düğme."""
+    return InlineKeyboardMarkup([[as_income_button(receipt_id)]])
+
+
 def staff_confirm_kb(receipt_id: int) -> InlineKeyboardMarkup:
     r = receipt_id
     return InlineKeyboardMarkup(
@@ -29,6 +46,7 @@ def staff_confirm_kb(receipt_id: int) -> InlineKeyboardMarkup:
                 InlineKeyboardButton("✏️ Düzelt", callback_data=f"edit:{r}"),
             ],
             [InlineKeyboardButton("🗑 İptal", callback_data=f"cancel:{r}")],
+            [as_income_button(r)],
         ]
     )
 
@@ -163,4 +181,7 @@ def manager_review_kb(
                 InlineKeyboardButton("🔀 Ayrı firma", callback_data=f"mrg:{s}:0"),
             ]
         )
+    # Tip düzeltmesi yöneticinin de elinde olmalı: onay ekranı, kendi cirosunun
+    # gider yazılmasını durdurmak için son duraktır.
+    rows.append([as_income_button(r)])
     return InlineKeyboardMarkup(rows)

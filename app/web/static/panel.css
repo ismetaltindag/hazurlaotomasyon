@@ -1264,3 +1264,19 @@ button:focus-visible, summary:focus-visible, a:focus-visible, input:focus-visibl
 .statement-warning,.statement-error { padding:12px; border-radius:8px; color:#78501e; background:#fff7e5; font-size:13px; }
 #statement-detail { margin-top:24px; }
 @media(max-width:600px) { .statement-movement { padding:16px; }.statement-movement-head { flex-direction:column; gap:8px; }.statement-amount { text-align:left; }.statement-decision label { flex-basis:100%; } }
+
+/* Supplier account page */
+[data-tab-panel="ledger"].account-open > :not([data-card="ledger-detail"]) { display:none; }
+.account-toolbar { display:flex; align-items:center; justify-content:space-between; gap:16px; padding:20px 24px; border-bottom:1px solid var(--border); }
+.account-toolbar > span { font-size:11px; letter-spacing:.12em; color:var(--muted); }
+.account-kpis { padding:0 24px; margin:20px 0; }
+.supplier-account .card-title { font-size:26px; }
+.supplier-account .card-title:focus { outline:none; }
+.account-section-title { margin:28px 0 8px; font-size:18px; }
+.supplier-account .cleanup-controls { flex-wrap:wrap; }
+@media(max-width:600px) {
+  .account-toolbar { padding:16px; }
+  .account-toolbar > span { display:none; }
+  .account-kpis { padding:0 16px; }
+  .supplier-account .cleanup-controls > input { min-width:0; max-width:100%; }
+}

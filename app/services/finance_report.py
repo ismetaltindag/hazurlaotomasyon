@@ -24,6 +24,17 @@ CATEGORIES = {
 OUT_ONLY = {'supplier','rent','staff','utilities','fees','tax','purchase'}
 
 
+async def pending_reconciliation_count(session):
+    """Raw imported rows awaiting a legacy decision; not missing documents.
+
+    All accounts, all time, no monetary aggregation or cross-file dedup claim.
+    Independent of monthly classification (which requires an account scope).
+    """
+    return int(await session.scalar(
+        select(func.count()).select_from(BankMovement).where(BankMovement.decision == 'pending')
+    ) or 0)
+
+
 def normalized(text):
     # Date/reference/IBAN tokens vary between exports; do not use them as names.
     return ' '.join(t for t in re.findall(r'[a-z0-9]+',folded(text)) if not any(c.isdigit() for c in t))

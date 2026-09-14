@@ -8,6 +8,7 @@ from __future__ import annotations
 import os
 from datetime import datetime, timezone
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
+from pathlib import Path
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -39,6 +40,31 @@ async def save_file(content: bytes, receipt_id: int, mime_type: str) -> str:
     with open(path, "wb") as f:
         f.write(content)
     return path
+
+
+def stored_file(receipt: Receipt) -> tuple[bytes, str] | None:
+    """Belgenin diskteki hâlini okur; dosya yoksa None.
+
+    Tip düzeltmesi (fiş → gün sonu) belgeyi **yeniden okumak** zorunda ve
+    Telegram'dan tekrar indirme yolu yok: kullanıcı fotoğrafı tekrar
+    gönderemez, SHA-256 mükerrer kontrolüne takılır. Tek kaynak disk.
+
+    Yol, kayıtta mutlak (eski kayıtlar) ya da depo köküne göreli olabiliyor;
+    ikisi de denenir — `scripts/fis_tekrar_oku.py` aynı ikili denemeyi
+    yapıyordu, kural tek yerde olsun.
+    """
+    if not receipt.file_path:
+        return None
+    root = Path(settings.storage_dir).resolve()
+    candidates = [Path(receipt.file_path), root / receipt.file_path, root / Path(receipt.file_path).name]
+    for candidate in candidates:
+        try:
+            path = candidate.resolve()
+            if path.is_relative_to(root) and path.is_file():
+                return path.read_bytes(), receipt.mime_type or "application/octet-stream"
+        except OSError:
+            continue
+    return None
 
 
 async def find_duplicate(
@@ -101,11 +127,17 @@ async def create_receipt(
     return receipt
 
 
+class IncomeDocumentDetected(ValueError):
+    """A sales summary must never create expense or supplier records."""
+
+
 async def apply_extraction(
     session: AsyncSession, receipt: Receipt, result: ExtractionResult
 ) -> ExpenseRecord:
     """AI çıktısını + deterministik normalizasyonu gider taslağına yaz."""
     d = result.data
+    if d.get("document_type") == "z_report" or receipt.kind.value == "income":
+        raise IncomeDocumentDetected("Gün sonu raporu gider olarak kaydedilemez.")
     receipt.raw_extraction = d
     receipt.field_confidence = result.confidence
     receipt.model_used = result.model_used

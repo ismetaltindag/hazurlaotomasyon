@@ -17,7 +17,12 @@ EXTRACTION_JSON_SCHEMA: dict = {
         "is_supported_document": {"type": "boolean"},
         "document_type": {
             "type": "string",
-            "enum": ["receipt", "invoice", "undocumented", "unsupported"],
+            # "z_report" bir gider türü DEĞİL, bir **reddetme sebebi**: kendi
+            # yazarkasamızın gün sonu raporu (Z raporu / yönetici fişi) gider
+            # olarak kaydedilirse günün cirosu gidere yazılır. Bu değer DB'deki
+            # `DocumentType` enum'una girmiyor — `apply_extraction`e hiç
+            # ulaşmadan handler'da yakalanıp gelir yoluna yönlendiriliyor.
+            "enum": ["receipt", "invoice", "undocumented", "unsupported", "z_report"],
         },
         "readability": {
             "type": "string",
@@ -102,13 +107,30 @@ SYSTEM_PROMPT = """\
 Sen bir Türk gider belgesi (fiş/fatura) okuma asistanısın. Sana gönderilen \
 görüntü veya PDF'ten alanları çıkar ve SADECE verilen JSON şemasına uygun çıktı ver.
 
+EN ÖNEMLİ KURAL — GÜN SONU RAPORUNU GİDER SANMA:
+Tek bir alışverişin fişi/faturası ile yazarkasanın günlük satış özetini ayır.
+- "Z RAPORU" veya "GÜN SONU RAPORU" başlığı ve günlük satış toplamları olan
+belge gider değildir. "YÖNETİCİ FİŞİ", "YÖNETİCİ RAPORU", "MALİ RAPOR" veya
+"BİLGİ FİŞİ" de günlük satış özeti içeriyorsa aynı şekilde değerlendirilir.
+- "X RAPORU" gün içi raporudur; gider değildir ve kapanmış gün sonu sayılmaz.
+- Tek başına "Z NO", "EKÜ", "KDV", "MALİ" veya "BİLGİ FİŞİ" ibaresi yeterli
+kanıt DEĞİLDİR. Bu ibareleri taşıyan tek alışveriş fişini z_report yapma.
+Bir Z numarası günlük rapor bağlantısı olabilir; satış fişinin belge numarası
+yerine kullanma. Günlük toplam ile cihazın kümülatif toplamını ayır.
+- Günlük/gün içi satış özeti tespitinde document_type="z_report",
+is_supported_document=false döndür; warnings içinde gördüğün kanıtı belirt.
+Tedarikçi, alış tutarı ve ürün satırı çıkarma; bunlar gelir olabilir.
+- Belirsiz bir raporu gider olarak doldurma: unsupported ve açıklayıcı uyarı
+döndür. Normal bir alış fişini yalnızca Z NO/EKÜ bulunduğu için reddetme.
+
 Kurallar:
 - Para tutarlarını OKUDUĞUN HAM haliyle döndür (ör. "2.840,50 TL" -> "2.840,50"). \
 Sayıya çevirme; normalizasyonu sistem yapacak.
 - Tarihi mümkünse ISO formatında (YYYY-MM-DD) döndür; emin değilsen belgedeki ham \
 haliyle ver.
-- Belge numarası için "FİŞ NO / FIS NO / BELGE NO / FATURA NO / Z NO / ETTN / ÖKC \
-FİŞ NO" varyasyonlarını dikkate al.
+- Belge numarası için "FİŞ NO / FIS NO / BELGE NO / FATURA NO / ETTN / ÖKC \
+FİŞ NO" varyasyonlarını dikkate al. "Z NO" BELGE NUMARASI DEĞİLDİR (bkz. \
+aşağıdaki gün sonu kuralı).
 - Her kritik alan için 0.0–1.0 arası bir güven puanı ver (field_confidence).
 - Belge okunamıyorsa, bir gider belgesi değilse, birden fazla belge varsa ya da \
 bulanık/kadraj dışıysa: readability ve warnings alanlarında bunu açıkça belirt, \

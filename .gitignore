@@ -54,3 +54,6 @@ backups/
 
 # offsite.sh kullanıcıya özel hedef/kimlik içerir; şablonu (.example) izlenir
 deploy/offsite.sh
+
+# Local code index
+.astra/

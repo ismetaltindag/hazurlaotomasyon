@@ -18,7 +18,13 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
-from app.core.enums import MergeStatus, PaymentMethod, ReceiptStatus, Role
+from app.core.enums import (
+    MergeStatus,
+    PaymentMethod,
+    ReceiptKind,
+    ReceiptStatus,
+    Role,
+)
 from app.db.models import (
     ExpenseRecord,
     Payment,
@@ -31,12 +37,14 @@ from app.services import archive
 from app.services import bulk_import
 from app.services import curation
 from app.services import expense as svc
-from app.services import ledger
+from app.services import income
+from app.services import ledger, management_report
 from app.services import menu_import
 from app.services import report as rpt
 from app.services import staff
 from app.services import supplier_registry as registry
 from app.services import sheets
+from app.vision.schema_income import INCOME_PROFILE
 from app.web import api, auth
 
 logger = logging.getLogger(__name__)
@@ -46,6 +54,20 @@ from app.web.statements import router as statement_router
 router.include_router(statement_router)
 from app.web.finance_report import router as finance_router
 router.include_router(finance_router)
+
+@router.get('/api/management-summary')
+async def management_summary(
+    month: str | None = None,
+    user: auth.PanelUser = Depends(auth.require_api_user),
+    session: AsyncSession = Depends(get_session),
+):
+    await auth.require_admin_personnel(session, user)
+    try:
+        payload = await management_report.build_summary(session, month=month)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return JSONResponse(payload, headers={'Cache-Control': 'no-store'})
+
 
 TEMPLATES = Path(__file__).parent / "templates"
 
@@ -1059,6 +1081,79 @@ async def edit_receipt(
     )
 
 
+@router.post("/api/fis/{receipt_id}/gun-sonu")
+async def reclassify_as_income(
+    receipt_id: int,
+    session: AsyncSession = Depends(get_session),
+    user: auth.PanelUser = Depends(auth.require_api_user),
+) -> JSONResponse:
+    """Fiş olarak okunmuş belgeyi gün sonu (Z) raporuna çevirir.
+
+    Telegram'daki "📊 Bu bir gün sonu raporu" düğmesiyle **aynı servisi**
+    çağırıyor (`income.reclassify_as_income`); ikinci bir dönüştürme mantığı
+    yok ki iki yerden farklı sonuç çıkmasın.
+
+    Panele yalnızca yönetici/işletme sahibi girebiliyor (`PANEL_ROLES`), o
+    yüzden onay/ret ile aynı yetki kapısı yeterli.
+    """
+    person = await _acting_personnel(session, user)
+    receipt = await session.get(Receipt, receipt_id)
+    if receipt is None:
+        raise HTTPException(status_code=404, detail="Fiş bulunamadı.")
+    if receipt.kind is ReceiptKind.income:
+        return JSONResponse(
+            {"error": "Bu belge zaten gün sonu raporu olarak kayıtlı."},
+            status_code=409,
+        )
+
+    stored = svc.stored_file(receipt)
+    if stored is None:
+        return JSONResponse(
+            {
+                "error": "Belgenin dosyası diskte bulunamadı; gün sonu olarak "
+                "okunamıyor."
+            },
+            status_code=409,
+        )
+
+    content, mime_type = stored
+    await session.commit()  # Do not hold a read transaction during the AI request.
+    # Okuma önce, silme sonra: okuma patlarsa gider kaydı yerinde kalır.
+    try:
+        result = await _vision_provider().extract(
+            content=content, mime_type=mime_type, profile=INCOME_PROFILE
+        )
+    except Exception:  # noqa: BLE001 — sağlayıcı/ağ hatalarının hepsi
+        logger.warning("Panelden gün sonu dönüştürmesi: okuma başarısız (fiş %s)", receipt_id)
+        return JSONResponse(
+            {"error": "Belge okunamadı; hiçbir kayıt değişmedi. Yeniden deneyin."},
+            status_code=502,
+        )
+
+    try:
+        person = await _acting_personnel(session, user)
+        receipt = await session.get(Receipt, receipt_id, populate_existing=True)
+        draft = await income.reclassify_as_income(session, receipt, person, result)
+    except income.ReclassifyError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=409)
+
+    # Gider kaydı silindi; tabloda kalan satır olmayan bir gideri gösterirdi.
+    note = await _sync_sheets(session, receipt_id)
+    logger.info("Panelden gün sonuna çevrildi: fiş %s (%s)", receipt_id, person.name)
+    return JSONResponse(
+        {
+            "ok": True,
+            "status": receipt.status.value,
+            "warnings": draft.warnings,
+            "document_label": draft.document_label,
+            "message": income.draft_text(draft),
+            "note": note,
+            "detail": await api.build_detail(session, receipt_id),
+        },
+        headers={"Cache-Control": "no-store"},
+    )
+
+
 @router.post("/api/fis/{receipt_id}/karar")
 async def decide_receipt(
     receipt_id: int,
@@ -1081,6 +1176,34 @@ async def decide_receipt(
         return JSONResponse(
             {"error": f"Bu fiş onay bekleyen durumda değil ({receipt.status.value})."},
             status_code=409,
+        )
+
+    # Gün sonu raporu ayrı tabloya yazılıyor: gider onayı çalıştırılırsa fiş
+    # "approved" olur ama `daily_incomes.approved_by` boş kalır — ciro onaylı
+    # sayılmadığı için brüt kâr ve gelir ekranı sessizce eksik çalışırdı.
+    if receipt.kind is ReceiptKind.income:
+        if action == "approve":
+            try:
+                record = await income.approve(session, receipt, person)
+            except income.ReclassifyError as exc:
+                return JSONResponse({"error": str(exc)}, status_code=409)
+            message = "Gün sonu raporunuz onaylandı. ✅"
+            logger.info(
+                "Panel kararı: gün sonu #%s onaylandı (%s), ciro %s",
+                receipt_id,
+                person.name,
+                record.gross_total if record else None,
+            )
+        else:
+            await svc.reject(session, receipt, person)
+            message = "Gün sonu raporunuz reddedildi. ❌"
+        uploader = await session.get(Personnel, receipt.uploader_id)
+        if uploader:
+            await _notify(uploader.telegram_user_id, message)
+        return JSONResponse(
+            {"ok": True, "status": receipt.status.value, "note": "",
+             "detail": await api.build_detail(session, receipt_id)},
+            headers={"Cache-Control": "no-store"},
         )
 
     expense = await session.scalar(
@@ -1187,6 +1310,49 @@ async def ledger_add_payment(
     payload["ok"] = True
     payload["message"] = "Ödeme kaydedildi."
     return JSONResponse(payload)
+
+
+@router.post("/api/cari/borc")
+async def ledger_add_debt(
+    request: Request,
+    session: AsyncSession = Depends(get_session),
+    user: auth.PanelUser = Depends(auth.require_api_user),
+) -> JSONResponse:
+    person = await _acting_personnel(session, user)
+    body = await request.json()
+    if not isinstance(body, dict):
+        return JSONResponse({"error": "Geçersiz kayıt."}, status_code=400)
+    try:
+        supplier_id = int(body.get("supplier_id") or 0)
+        if supplier_id <= 0:
+            raise ValueError("Tedarikçi seçilmedi.")
+        if body.get("note") is not None and not isinstance(body["note"], str):
+            raise ValueError("Açıklama metin olmalı.")
+        await ledger.add_debt(
+            session, supplier_id=supplier_id, amount=body.get("amount"),
+            actor=person, incurred_on=body.get("paid_on"), note=body.get("note"),
+        )
+    except (ValueError, TypeError) as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+    payload = await api.build_ledger_detail(session, supplier_id)
+    payload.update(ok=True, message="Borç kaydedildi.")
+    return JSONResponse(payload, headers={"Cache-Control": "no-store"})
+
+
+@router.post("/api/cari/borc/{debt_id}/sil")
+async def ledger_delete_debt(
+    debt_id: int,
+    session: AsyncSession = Depends(get_session),
+    user: auth.PanelUser = Depends(auth.require_api_user),
+) -> JSONResponse:
+    person = await _require_admin(session, user)
+    try:
+        supplier_id = await ledger.delete_debt(session, debt_id, actor=person)
+    except ValueError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=404)
+    payload = await api.build_ledger_detail(session, supplier_id)
+    payload.update(ok=True, message="Borç kaydı silindi.")
+    return JSONResponse(payload, headers={"Cache-Control": "no-store"})
 
 
 @router.post("/api/cari/odeme/{payment_id}/sil")

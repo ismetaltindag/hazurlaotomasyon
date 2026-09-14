@@ -11,11 +11,13 @@ revizyon üretilmeli, yoksa üretimdeki veritabanı o kolonu hiç görmez.
 from __future__ import annotations
 
 from datetime import datetime
+from decimal import Decimal
 
 from sqlalchemy import (
     JSON,
     BigInteger,
     Boolean,
+    CheckConstraint,
     DateTime,
     Enum,
     ForeignKey,
@@ -522,6 +524,19 @@ class Payment(Base, TimestampMixin):
     entered_by_id: Mapped[int | None] = mapped_column(ForeignKey("personnel.id"))
 
     supplier: Mapped["Supplier"] = relationship()
+
+
+class SupplierDebt(Base, TimestampMixin):
+    """Elle girilen cari borç; gider belgesi veya ödeme değildir."""
+
+    __tablename__ = "supplier_debts"
+    __table_args__ = (CheckConstraint("amount > 0", name="positive_amount"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    supplier_id: Mapped[int] = mapped_column(ForeignKey("suppliers.id"), index=True)
+    amount: Mapped[Decimal] = mapped_column(Numeric(14, 2))
+    incurred_on: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
+    note: Mapped[str | None] = mapped_column(String(255))
+    entered_by_id: Mapped[int | None] = mapped_column(ForeignKey("personnel.id"))
 
 
 class AuditLog(Base):

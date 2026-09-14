@@ -6,7 +6,7 @@ onaylandığında hangi tabloya yazıldığı.
 
 Tasarımın kuralları:
 
-- **Tip tahmin edilmiyor.** Gelir yolu yalnızca `/gunsonu` ile açılıyor. Bir Z
+- **Tip tahmin edilmiyor.** Gelir yolu /gunsonu veya açık dönüştürme kararıyla açılıyor. Bir Z
   raporunu fiş sanmak günün cirosunu gider yazmak, tersi de bir fişi ciro
   saymak demek; ikisi de sessiz ve pahalı.
 - **Sessiz düzeltme yok.** Ödeme kırılımının toplamı ciroya eşit değilse ya da
@@ -21,16 +21,24 @@ Tasarımın kuralları:
 from __future__ import annotations
 
 import logging
+import re
 from dataclasses import dataclass, field
 from datetime import datetime, time, timedelta, timezone
 from decimal import Decimal
 
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
-from app.core.enums import ReceiptKind, ReceiptStatus
-from app.db.models import DailyIncome, Personnel, Receipt
+from app.core.enums import MergeStatus, ReceiptKind, ReceiptStatus, Role
+from app.db.models import (
+    DailyIncome,
+    ExpenseRecord,
+    LineItem,
+    Personnel,
+    Receipt,
+    SupplierMergeSuggestion,
+)
 from app.services import expense as expense_svc
 from app.services import normalize
 from app.services import report as rpt
@@ -73,6 +81,10 @@ class IncomeDraft:
     income: DailyIncome
     warnings: list[str] = field(default_factory=list)
     is_z_report: bool = True
+    # Belgenin üzerinde okunan başlık ("YÖNETİCİ FİŞİ", "Z RAPORU", "X RAPORU"…).
+    # Taslakta gösteriliyor: aynı akış birden çok başlığı kabul ettiği için
+    # yöneticinin neyi onayladığını görmesi gerekiyor.
+    document_label: str | None = None
 
 
 def _breakdown_total(income: DailyIncome) -> Decimal | None:
@@ -111,8 +123,14 @@ def check_consistency(income: DailyIncome) -> list[str]:
     return warnings
 
 
+def is_daily_report(data: dict) -> bool:
+    """Require explicit recognition; an X interim report is not a closed day."""
+    label = str(data.get("document_label") or "").upper()
+    return data.get("is_z_report") is True and re.search(r"\bX\s*RAPOR", label) is None
+
+
 async def apply_extraction(
-    session: AsyncSession, receipt: Receipt, result: ExtractionResult
+    session: AsyncSession, receipt: Receipt, result: ExtractionResult, *, commit: bool = True
 ) -> IncomeDraft:
     """Z raporu çıktısını + deterministik normalizasyonu gelir taslağına yazar."""
     d = result.data
@@ -149,7 +167,7 @@ async def apply_extraction(
     session.add(income)
 
     warnings = [str(w) for w in (d.get("warnings") or [])]
-    is_z = bool(d.get("is_z_report", True))
+    is_z = is_daily_report(d)
     if not is_z:
         warnings.insert(0, "Bu belge gün sonu raporuna benzemiyor.")
     warnings += check_consistency(income)
@@ -185,8 +203,138 @@ async def apply_extraction(
             "warnings": warnings,
         },
     )
-    await session.commit()
-    return IncomeDraft(income=income, warnings=warnings, is_z_report=is_z)
+    label = str(d.get("document_label") or "").strip() or None
+    if commit:
+        await session.commit()
+    else:
+        await session.flush()
+    return IncomeDraft(
+        income=income, warnings=warnings, is_z_report=is_z, document_label=label
+    )
+
+
+# --------------------------------------------------------------------------- #
+# Tip düzeltmesi: fiş olarak okunmuş belgeyi gün sonuna çevirme
+# --------------------------------------------------------------------------- #
+class ReclassifyError(Exception):
+    """Kullanıcıya olduğu gibi gösterilebilecek dönüştürme hatası."""
+
+
+async def reclassify_as_income(
+    session: AsyncSession,
+    receipt: Receipt,
+    actor: Personnel,
+    result: ExtractionResult,
+) -> IncomeDraft:
+    """Gider olarak okunmuş belgeyi gün sonu (gelir) kaydına çevirir.
+
+    Neden gerekli: aynı fotoğrafı `/gunsonu` ile tekrar göndermek İŞE YARAMAZ —
+    SHA-256 zaten kayıtlı, mükerrer kontrolü belgeyi reddediyor. Yani yanlış
+    tipte okunmuş bir belgenin başka kurtarma yolu yok; bu fonksiyon o yol.
+
+    Sıra bilinçli: **okuma çağrısı bu fonksiyondan ÖNCE** yapılıyor ve sonucu
+    parametre olarak geliyor. Önce silip sonra okumaya kalksak, okuma patladığında
+    elde ne gider ne gelir kaydı kalırdı — belge sessizce boşalırdı.
+
+    Silinenler ve gerekçeleri:
+    - `ExpenseRecord`: dönem toplamı, tedarikçi harcaması ve cari borç hep bu
+      satırdan türüyor. Kalırsa günün cirosu gider olarak sayılmaya devam eder.
+    - `LineItem`: fiyat havuzunun ve reçete maliyetinin kaynağı. Z raporundaki
+      "satırlar" bizim sattığımız tabaklar; onları alış fiyatı sanmak menü
+      maliyetini bozar.
+    - Bekleyen tedarikçi birleştirme önerisi: kendi işletme adımızla açılmış
+      şüpheli bir tedarikçi için soru sormanın anlamı kalmaz. Karara bağlanmış
+      öneriler korunuyor (geçmiş silinmez).
+
+    Korunanlar: belge dosyası, `audit_log` ve fişin kendisi. Yeni açılmış
+    tedarikçi kartı da **silinmiyor** — başka fişler ona bağlanmış olabilir;
+    boş kalan kart fiyat havuzuna hiçbir şey katmıyor.
+    """
+    if receipt is None or actor is None:
+        raise ReclassifyError("Belge veya kullanıcı bulunamadı.")
+    receipt_id, actor_id = receipt.id, actor.id
+    # Reload after the slow AI call: authorization and status may have changed.
+    actor = await session.get(Personnel, actor_id, populate_existing=True)
+    receipt = await session.get(Receipt, receipt_id, populate_existing=True)
+    if receipt is None or actor is None or not actor.is_active:
+        raise ReclassifyError("Belgeye erişim yetkiniz yok.")
+    if receipt.kind is ReceiptKind.income:
+        raise ReclassifyError("Bu belge zaten gün sonu raporu olarak kayıtlı.")
+    if receipt.status in {ReceiptStatus.cancelled, ReceiptStatus.rejected}:
+        raise ReclassifyError("İptal veya reddedilmiş belge dönüştürülemez.")
+    if actor.role not in {Role.admin, Role.manager} and not (
+        actor.role is Role.staff and receipt.uploader_id == actor.id
+        and receipt.status is not ReceiptStatus.approved
+    ):
+        raise ReclassifyError("Bu belgeyi dönüştürme yetkiniz yok.")
+    data = result.data
+    if not is_daily_report(data):
+        raise ReclassifyError("Belge gün sonu raporu olarak doğrulanamadı; gider kaydı değişmedi.")
+    gross = normalize.parse_money(data.get("gross_total_raw"))
+    if (gross is None or not gross.is_finite() or gross < 0
+            or normalize.parse_date(data.get("report_date")) is None
+            or data.get("readability") == "unreadable"):
+        raise ReclassifyError("Ciro veya rapor tarihi okunamadı; gider kaydı değişmedi.")
+    previous_status = receipt.status
+    # Conditional UPDATE serializes concurrent conversions in PostgreSQL and SQLite.
+    try:
+        claim = await session.execute(
+            update(Receipt).where(
+                Receipt.id == receipt_id, Receipt.kind == ReceiptKind.expense,
+                Receipt.status == previous_status,
+            ).values(kind=ReceiptKind.income)
+            .execution_options(synchronize_session=False)
+        )
+        if claim.rowcount != 1:
+            await session.rollback()
+            raise ReclassifyError("Belge başka bir işlemle değişti; yeniden açın.")
+
+        expense = await session.scalar(
+            select(ExpenseRecord).where(ExpenseRecord.receipt_id == receipt.id)
+        )
+        old = {
+            "kind": ReceiptKind.expense.value,
+            "status": receipt.status.value,
+            "supplier_name": expense.supplier_name if expense else None,
+            "grand_total": str(expense.grand_total) if expense and expense.grand_total is not None else None,
+            "was_approved": receipt.status is ReceiptStatus.approved,
+        }
+
+        line_count = await session.scalar(
+            select(func.count()).select_from(LineItem).where(LineItem.receipt_id == receipt.id)
+        )
+        await session.execute(delete(LineItem).where(LineItem.receipt_id == receipt.id))
+        await session.execute(
+            delete(SupplierMergeSuggestion).where(
+                SupplierMergeSuggestion.receipt_id == receipt.id,
+                SupplierMergeSuggestion.status == MergeStatus.pending,
+            )
+        )
+        if expense is not None:
+            await session.delete(expense)
+        # Aynı belge ikinci kez çevrilirse `DailyIncome.receipt_id` tekil kısıtı
+        # patlar; önceki gelir taslağı varsa temizlenir.
+        await session.execute(delete(DailyIncome).where(DailyIncome.receipt_id == receipt.id))
+        await session.flush()
+
+        receipt.kind = ReceiptKind.income
+        receipt.status = ReceiptStatus.received
+        await expense_svc.audit(
+            session,
+            actor_id=actor.id,
+            action="reclassify_to_income",
+            receipt_id=receipt.id,
+            old=old,
+            new={"kind": ReceiptKind.income.value, "deleted_line_items": line_count or 0},
+        )
+        # Gelir taslağını asıl yazan yer yine `apply_extraction` — ikinci bir
+        # okuma/yazma yolu açılmıyor ki iki yerden farklı sonuç çıkmasın.
+        draft = await apply_extraction(session, receipt, result, commit=False)
+        await session.commit()
+        return draft
+    except Exception:
+        await session.rollback()
+        raise
 
 
 async def approve(
@@ -195,6 +343,13 @@ async def approve(
     income = await session.scalar(
         select(DailyIncome).where(DailyIncome.receipt_id == receipt.id)
     )
+    if (receipt.kind is not ReceiptKind.income
+            or receipt.status is not ReceiptStatus.pending_approval
+            or income is None or income.gross_total is None or income.report_date is None
+            or not is_daily_report(receipt.raw_extraction or {})):
+        raise ReclassifyError("Bu gün sonu raporu onaya hazır değil.")
+    if not manager.is_active or manager.role not in {Role.admin, Role.manager}:
+        raise ReclassifyError("Gün sonu onayı için yönetici yetkisi gerekiyor.")
     if income:
         income.approved_by_id = manager.id
         income.approved_at = datetime.now(timezone.utc)
@@ -500,8 +655,11 @@ def draft_text(draft: IncomeDraft) -> str:
         if income.report_date
         else "okunamadı"
     )
+    header = "🧾 Gün sonu raporu"
+    if draft.document_label:
+        header += f" — belge başlığı: {draft.document_label}"
     lines = [
-        "🧾 Gün sonu raporu",
+        header,
         "",
         f"Tarih: {date_text}",
         f"Z no: {income.z_number or '—'}",

@@ -8,7 +8,7 @@ tutarla birlikte taşıyor.
 
 Hesap:
 
-    bakiye = açılış bakiyesi + veresiye alışlar − ödemeler
+    bakiye = açılış bakiyesi + veresiye alışlar + elle girilen borç − ödemeler
 
 Üç kural pazarlığa açık değil:
 
@@ -18,7 +18,7 @@ Hesap:
 2. **`None` ile `0` aynı şey değil.** Açılış bakiyesi girilmemiş bir
    tedarikçide "borcu yoktu" varsayılmıyor; bakiye "eksik" olarak
    işaretleniyor ve ekranda öyle görünüyor.
-3. **Borç tek kaynaktan okunuyor** (`report.fetch_rows`). Bu bilinçli:
+3. **Belge borcu tek kaynaktan okunuyor** (`report.fetch_rows`). Bu bilinçli:
    mükerrer fatura modeli (Faz 2) o kaynağı kanonik-farkındalıklı yapacak ve
    cari kendiliğinden düzelecek. Ayrı bir sorgu yazmak, cariyi düzeltilmesi
    gereken ikinci bir yer yapardı.
@@ -40,7 +40,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.enums import PaymentMethod
-from app.db.models import Payment, Personnel, Supplier
+from app.db.models import Payment, Personnel, Supplier, SupplierDebt
 from app.services import report as rpt
 
 logger = logging.getLogger(__name__)
@@ -121,10 +121,12 @@ class SupplierBalance:
     duplicate_suspects: int = 0
     settled_purchases: Decimal = ZERO   # nakit/kart/havale — borç değil, bilgi
 
+    manual_debt: Decimal = ZERO
+
     @property
     def balance(self) -> Decimal:
         """Borç. Açılış girilmemişse yalnızca sistemdeki hareketi yansıtır."""
-        return (self.opening or ZERO) + self.purchases - self.paid
+        return (self.opening or ZERO) + self.purchases + self.manual_debt - self.paid
 
     @property
     def opening_missing(self) -> bool:
@@ -211,6 +213,22 @@ class LedgerSummary:
 # --------------------------------------------------------------------------- #
 
 
+async def period_payments(
+    session: AsyncSession, *, start: datetime, end: datetime
+) -> dict[int, Decimal]:
+    """Payment totals by paid_on in [start, end), independent of opening cutoff.
+
+    This is turnover information, not a new ledger balance calculation.
+    Payment has no currency column; amounts use the existing ledger currency.
+    """
+    rows = await session.execute(
+        select(Payment.supplier_id, func.sum(Payment.amount))
+        .where(Payment.paid_on >= start, Payment.paid_on < end)
+        .group_by(Payment.supplier_id)
+    )
+    return {supplier_id: Decimal(amount) for supplier_id, amount in rows}
+
+
 async def _payments_by_supplier(
     session: AsyncSession,
 ) -> dict[int, list[PaymentRow]]:
@@ -283,6 +301,10 @@ async def summary(session: AsyncSession) -> LedgerSummary:
     # Borç tek kaynaktan: onaylı gider satırları (bkz. modül açıklaması).
     rows = await rpt.fetch_rows(session, start=None, end=None)
     payments = await _payments_by_supplier(session)
+    debts = await session.scalars(select(SupplierDebt))
+    debts_by_supplier: dict[int, list[SupplierDebt]] = {}
+    for debt in debts:
+        debts_by_supplier.setdefault(debt.supplier_id, []).append(debt)
     duplicates = await _duplicate_counts(session)
 
     acc: dict[int, dict] = {}
@@ -333,6 +355,11 @@ async def summary(session: AsyncSession) -> LedgerSummary:
             if cutoff_local is None or p.paid_on is None or p.paid_on >= cutoff_local
         ]
         paid = sum((p.amount for p in counted), ZERO)
+        manual_debt = sum(
+            (d.amount for d in debts_by_supplier.get(supplier_id, [])
+             if cutoff_local is None or rpt.as_local(d.incurred_on) >= cutoff_local),
+            ZERO,
+        )
 
         opening = (
             Decimal(supplier.opening_balance)
@@ -340,7 +367,7 @@ async def summary(session: AsyncSession) -> LedgerSummary:
             else None
         )
 
-        if bucket is None and not counted and opening in (None, ZERO):
+        if bucket is None and not counted and not manual_debt and opening in (None, ZERO):
             continue  # hiç hareketi yok, listeye girmiyor
 
         result.append(
@@ -357,6 +384,7 @@ async def summary(session: AsyncSession) -> LedgerSummary:
                 last_purchase_on=bucket["last_purchase"] if bucket else None,
                 duplicate_suspects=duplicates.get(supplier_id, 0),
                 settled_purchases=bucket["settled"] if bucket else ZERO,
+                manual_debt=manual_debt,
             )
         )
 
@@ -700,6 +728,8 @@ def balance_text(balance: SupplierBalance) -> str:
     lines.append(
         f"Veresiye alış ({balance.purchase_count}): {rpt.money(balance.purchases)}"
     )
+    if balance.manual_debt:
+        lines.append(f"Elle girilen borç: {rpt.money(balance.manual_debt)}")
     lines.append(f"Ödeme ({balance.payment_count}): {rpt.money(balance.paid)}")
     lines.append(f"*Bakiye: {rpt.money(balance.balance)}*")
 
@@ -813,3 +843,77 @@ async def find_supplier(session: AsyncSession, text: str) -> Match:
     ]
     close = [s for score, s in sorted(scored, reverse=True, key=lambda x: x[0]) if score >= 0.55]
     return Match(candidates=close[:8])
+
+
+async def manual_debt_rows(session: AsyncSession, supplier_id: int) -> list[dict]:
+    """Account entries, with the same opening cutoff as the ledger balance."""
+    supplier = await session.get(Supplier, supplier_id)
+    if supplier is None:
+        raise ValueError("Tedarikçi bulunamadı.")
+    cutoff = rpt.as_local(supplier.opening_balance_date)
+    result = await session.execute(
+        select(SupplierDebt, Personnel.name)
+        .outerjoin(Personnel, SupplierDebt.entered_by_id == Personnel.id)
+        .where(SupplierDebt.supplier_id == supplier_id)
+        .order_by(SupplierDebt.incurred_on, SupplierDebt.id)
+    )
+    return [
+        {"id": debt.id, "date": rpt.as_local(debt.incurred_on),
+         "amount": debt.amount, "note": debt.note, "entered_by": name}
+        for debt, name in result
+        if cutoff is None or rpt.as_local(debt.incurred_on) >= cutoff
+    ]
+
+
+async def add_debt(
+    session: AsyncSession, *, supplier_id: int, amount, actor: Personnel,
+    incurred_on=None, note: str | None = None,
+) -> SupplierDebt:
+    """Record an explicit manual debt without creating an expense document."""
+    supplier = await session.get(Supplier, supplier_id)
+    if supplier is None:
+        raise ValueError("Tedarikçi bulunamadı.")
+    if supplier.merged_into_id is not None:
+        raise ValueError("Bu tedarikçi birleştirilmiş; kalan hesaba borç girin.")
+    from decimal import InvalidOperation
+    try:
+        value = parse_amount(amount)
+    except (InvalidOperation, TypeError):
+        raise ValueError("Geçerli bir tutar girin.") from None
+    if not value.is_finite():
+        raise ValueError("Geçerli bir tutar girin.")
+    when = parse_day(incurred_on)
+    debt = SupplierDebt(
+        supplier_id=supplier_id, amount=value, incurred_on=when,
+        note=(note or "").strip()[:255] or None, entered_by_id=actor.id,
+    )
+    session.add(debt)
+    await session.flush()
+    from app.services.expense import audit
+    await audit(
+        session, actor_id=actor.id, action="supplier_debt_add", receipt_id=None,
+        old=None,
+        new={"debt_id": debt.id, "supplier_id": supplier_id, "amount": str(value),
+             "incurred_on": _local_day(when), "note": debt.note},
+        source="panel",
+    )
+    await session.commit()
+    return debt
+
+
+async def delete_debt(session: AsyncSession, debt_id: int, *, actor: Personnel) -> int:
+    """Remove an incorrect manual entry, preserving its audit snapshot."""
+    debt = await session.get(SupplierDebt, debt_id)
+    if debt is None:
+        raise ValueError("Borç kaydı bulunamadı.")
+    supplier_id = debt.supplier_id
+    from app.services.expense import audit
+    await audit(
+        session, actor_id=actor.id, action="supplier_debt_delete", receipt_id=None,
+        old={"debt_id": debt.id, "supplier_id": supplier_id, "amount": str(debt.amount),
+             "incurred_on": _local_day(debt.incurred_on), "note": debt.note},
+        new=None, source="panel",
+    )
+    await session.delete(debt)
+    await session.commit()
+    return supplier_id

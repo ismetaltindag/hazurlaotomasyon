@@ -696,3 +696,74 @@ async def test_ozet_metni_uyarilari_tasir(session):
     assert "Cari toplam borç" in text
     assert "açılış bakiyesi girilmedi" in text
     assert "gerçek borcu göstermiyor olabilir" in text
+
+
+# Manual debt and optional opening balance.
+@pytest.mark.asyncio
+async def test_manual_debt_and_payment_without_opening(session, admin):
+    from app.web.api import build_ledger_detail
+    from app.db.models import SupplierDebt
+    supplier = await _supplier(session)
+    other = await _supplier(session, "OTHER")
+    await ledger.add_debt(session, supplier_id=supplier.id, amount="1.234,50", actor=admin, note="Eski borç")
+    await ledger.add_debt(session, supplier_id=other.id, amount="50", actor=admin)
+    await ledger.add_payment(session, supplier_id=supplier.id, amount="234,50", actor=admin)
+    result = await build_ledger_detail(session, supplier.id)
+    assert result["balance"]["opening"]["value"] is None
+    assert result["balance"]["balance"]["value"] == 1000
+    assert result["balance"]["purchases"]["value"] == 0
+    assert result["balance"]["manual_debt"]["value"] == 1234.5
+    assert len(result["debts"]) == 1
+    assert result["debts"][0]["note"] == "Eski borç"
+    assert (await _one(session, other.id)).balance == Decimal("50")
+    assert await session.scalar(select(func.count()).select_from(ExpenseRecord)) == 0
+    assert await session.scalar(select(func.count()).select_from(SupplierDebt)) == 2
+
+
+@pytest.mark.asyncio
+async def test_manual_debt_opening_cutoff(session, admin):
+    from app.web.api import build_ledger_detail
+    supplier = await _supplier(session)
+    await ledger.add_debt(session, supplier_id=supplier.id, amount="100", actor=admin, incurred_on="2026-01-01")
+    await ledger.add_debt(session, supplier_id=supplier.id, amount="30", actor=admin, incurred_on="2026-01-02")
+    await ledger.set_opening_balance(session, supplier.id, amount="500", actor=admin, as_of="2026-01-02")
+    result = await build_ledger_detail(session, supplier.id)
+    assert result["balance"]["balance"]["value"] == 530
+    assert len(result["debts"]) == 1
+    assert result["debts"][0]["amount"]["value"] == 30
+
+
+@pytest.mark.asyncio
+async def test_manual_debt_delete_is_audited(session, admin):
+    supplier = await _supplier(session)
+    debt = await ledger.add_debt(session, supplier_id=supplier.id, amount="25", actor=admin, note="Düzeltilecek")
+    assert await ledger.delete_debt(session, debt.id, actor=admin) == supplier.id
+    balance, _, _ = await ledger.detail(session, supplier.id)
+    assert balance.balance == Decimal("0")
+    entries = (await session.scalars(select(AuditLog).where(AuditLog.action.like("supplier_debt_%")))).all()
+    assert len(entries) == 2
+    deleted = next(a for a in entries if a.action == "supplier_debt_delete")
+    assert deleted.old_value["amount"] == "25.00"
+    assert deleted.old_value["note"] == "Düzeltilecek"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("amount", ["0", "-1", "NaN", "Infinity", "1000000001", "", "abc"])
+async def test_manual_debt_bad_amount(session, admin, amount):
+    supplier = await _supplier(session)
+    with pytest.raises(ValueError):
+        await ledger.add_debt(session, supplier_id=supplier.id, amount=amount, actor=admin)
+
+
+@pytest.mark.asyncio
+async def test_manual_debt_invalid_supplier_and_future(session, admin):
+    with pytest.raises(ValueError):
+        await ledger.add_debt(session, supplier_id=99999, amount="10", actor=admin)
+    supplier = await _supplier(session)
+    with pytest.raises(ValueError):
+        await ledger.add_debt(session, supplier_id=supplier.id, amount="10", actor=admin, incurred_on="2999-01-01")
+    other = await _supplier(session, "OTHER")
+    supplier.merged_into_id = other.id
+    await session.flush()
+    with pytest.raises(ValueError):
+        await ledger.add_debt(session, supplier_id=supplier.id, amount="10", actor=admin)

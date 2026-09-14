@@ -20,12 +20,14 @@ from app.core.enums import (
     DocumentType,
     MergeStatus,
     PaymentMethod,
+    ReceiptKind,
     ReceiptStatus,
     RecipeType,
 )
 from app.db.models import (
     AuditLog,
     Category,
+    DailyIncome,
     ExpenseRecord,
     LineItem,
     Personnel,
@@ -568,6 +570,10 @@ LOW_CONFIDENCE = 0.70
 AUDIT_TR: dict[str, str] = {
     "upload": "Yüklendi",
     "extract": "Okundu",
+    "extract_income": "Gün sonu okundu",
+    "reclassify_to_income": "Giderden gün sonuna çevrildi",
+    "approve_income": "Gün sonu onaylandı",
+    "detect_z_report": "Gün sonu raporu algılandı",
     "edit_payment": "Ödeme şekli değişti",
     "edit_fields": "Alan düzeltildi",
     "approve": "Onaylandı",
@@ -603,6 +609,18 @@ def _missing_fields(expense: ExpenseRecord | None) -> list[str]:
     return missing
 
 
+def _missing_income_fields(record: DailyIncome | None) -> list[str]:
+    """Gün sonu raporunda eksik kritik alanlar — "ödeme şekli" burada yok."""
+    if record is None:
+        return ["ciro", "rapor tarihi"]
+    missing = []
+    if record.gross_total is None:
+        missing.append("ciro")
+    if record.report_date is None:
+        missing.append("rapor tarihi")
+    return missing
+
+
 async def build_inbox(session: AsyncSession) -> dict:
     """Karar bekleyen fişler — dönemden bağımsız.
 
@@ -622,27 +640,60 @@ async def build_inbox(session: AsyncSession) -> dict:
         expense = await session.scalar(
             select(ExpenseRecord).where(ExpenseRecord.receipt_id == receipt.id)
         )
+        # Gün sonu raporunun gider kaydı YOK: sayıları kendi tablosundan
+        # okumazsak kuyrukta tedarikçisi ve tutarı boş bir "fiş" gibi görünür —
+        # yönetici neye karar verdiğini anlamaz.
+        record = (
+            await session.scalar(
+                select(DailyIncome).where(DailyIncome.receipt_id == receipt.id)
+            )
+            if receipt.kind is ReceiptKind.income
+            else None
+        )
+        is_income = receipt.kind is ReceiptKind.income
         uploader = await session.get(Personnel, receipt.uploader_id)
         confidence = receipt.field_confidence or {}
         items.append(
             {
                 "receipt_id": receipt.id,
+                "kind": receipt.kind.value,
                 "status": receipt.status.value,
                 "status_text": STATUS_TR.get(receipt.status, receipt.status.value),
-                "supplier": (expense.supplier_name if expense else None) or "—",
-                "date_text": _date_text(expense.document_date if expense else None),
-                "total": _money(expense.grand_total if expense else None, dash=True),
+                "supplier": (
+                    "📊 Gün sonu raporu (ciro)"
+                    if is_income
+                    else (expense.supplier_name if expense else None) or "—"
+                ),
+                "date_text": _date_text(
+                    record.report_date if record is not None
+                    else (expense.document_date if expense else None)
+                ),
+                "total": _money(
+                    record.gross_total if record is not None
+                    else (expense.grand_total if expense else None),
+                    dash=True,
+                ),
                 "uploader": uploader.name if uploader else "—",
                 "uploaded_text": _date_text(receipt.created_at),
                 "low_confidence": sum(
                     1 for v in confidence.values() if isinstance(v, (int, float)) and v < LOW_CONFIDENCE
                 ),
                 # Ödeme şekli eksikse onaylanamaz — kuyrukta sebebi görünsün.
-                "ready": bool(expense and expense.payment_method),
+                # Gün sonunda ödeme şekli diye bir alan yok; onaya hazır olması
+                # ciro ve tarihin okunmuş olmasına bağlı (`income` tarafındaki
+                # aynı kural).
+                "ready": (
+                    bool(record and record.gross_total is not None and record.report_date)
+                    if is_income
+                    else bool(expense and expense.payment_method)
+                ),
                 # Hangi kritik alan okunamadı. Tek yerde belirleniyor: aksiyon
                 # merkezindeki "problemli belge" sayısı da buradan besleniyor,
                 # iki yerde iki farklı "problemli" tanımı olmasın.
-                "missing": _missing_fields(expense),
+                "missing": (
+                    _missing_income_fields(record) if is_income
+                    else _missing_fields(expense)
+                ),
             }
         )
 
@@ -658,6 +709,9 @@ async def build_detail(session: AsyncSession, receipt_id: int) -> dict | None:
     expense = await session.scalar(
         select(ExpenseRecord).where(ExpenseRecord.receipt_id == receipt.id)
     )
+    income_record = await session.scalar(
+        select(DailyIncome).where(DailyIncome.receipt_id == receipt.id)
+    ) if receipt.kind is ReceiptKind.income else None
     uploader = await session.get(Personnel, receipt.uploader_id)
     supplier = (
         await session.get(Supplier, expense.supplier_id)
@@ -707,11 +761,33 @@ async def build_detail(session: AsyncSession, receipt_id: int) -> dict | None:
         amount = Decimal(value)
         return {"text": rpt.money(amount), "input": f"{amount:.2f}".replace(".", ",")}
 
+    income_view = None
+    if receipt.kind is ReceiptKind.income:
+        income_view = {
+            "document_label": (receipt.raw_extraction or {}).get("document_label"),
+            "report_date": _date_text(income_record.report_date if income_record else None),
+            "z_number": income_record.z_number if income_record else None,
+            "gross_total": money_field(income_record.gross_total if income_record else None),
+            "vat_total": money_field(income_record.vat_total if income_record else None),
+            "ticket_count": income_record.ticket_count if income_record else None,
+            "payments": [
+                {"label": label, "amount": money_field(getattr(income_record, attr) if income_record else None)}
+                for attr, _, label in income_service.PAYMENT_FIELDS
+            ],
+            "warnings": list((receipt.raw_extraction or {}).get("warnings") or [])
+                + (income_service.check_consistency(income_record) if income_record else []),
+        }
+        if income_record and income_record.approved_by_id:
+            approver = await session.get(Personnel, income_record.approved_by_id)
+
     return {
         "receipt_id": receipt.id,
+        "income": income_view,
         "status": receipt.status.value,
         "status_text": STATUS_TR.get(receipt.status, receipt.status.value),
-        "editable": receipt.status
+        # Gün sonuna çevirme düğmesi yalnızca gider belgelerinde anlamlı.
+        "kind": receipt.kind.value,
+        "editable": receipt.kind is ReceiptKind.expense and receipt.status
         not in {ReceiptStatus.cancelled, ReceiptStatus.rejected},
         "decidable": receipt.status == ReceiptStatus.pending_approval,
         "uploader": uploader.name if uploader else "—",
@@ -1434,6 +1510,8 @@ def _ledger_row(row) -> dict:
         "opening_date": row.opening_date.strftime("%Y-%m-%d") if row.opening_date else None,
         "purchases": _money(row.purchases),
         "purchase_count": row.purchase_count,
+        "manual_debt": _money(row.manual_debt),
+        "debt_total": _money(row.purchases + row.manual_debt),
         "paid": _money(row.paid),
         "payment_count": row.payment_count,
         "balance": _money(row.balance),
@@ -1476,6 +1554,10 @@ async def build_ledger_detail(session: AsyncSession, supplier_id: int) -> dict:
     balance, purchases, payments = await ledger.detail(session, supplier_id)
     return {
         "balance": _ledger_row(balance),
+        "debts": [
+            {**d, "date": d["date"].strftime("%d.%m.%Y"), "amount": _money(d["amount"])}
+            for d in await ledger.manual_debt_rows(session, supplier_id)
+        ],
         "purchases": [
             {
                 "receipt_id": p.receipt_id,

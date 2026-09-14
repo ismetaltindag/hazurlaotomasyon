@@ -4,6 +4,12 @@ Gider şemasının kardeşi ama alanları bambaşka: Z raporunda tedarikçi yok,
 kategori yok, ürün satırı yok; onun yerine **ödeme türü kırılımı**, fiş sayısı
 ve Z numarası var.
 
+"Z raporu" burada belgenin başlığı değil **işlevi**: yazarkasanın gün sonu
+özeti. Aynı çıktı markaya göre "Z RAPORU", "YÖNETİCİ FİŞİ", "MALİ RAPOR" ya da
+"BİLGİ FİŞİ" diye basılabiliyor; hepsi kabul ediliyor ve okunan başlık
+`document_label` alanında yöneticiye gösteriliyor. Başlığa göre reddetmek,
+kullanıcının elindeki tek gün sonu belgesini sisteme sokamaması demekti.
+
 Ayrı şema olmasının nedeni sadece alan farkı değil. Z raporunun kendine özgü ve
 pahalı bir tuzağı var: yazarkasa **kümülatif** toplamları da basıyor ("KÜM.
 TOPLAM", "GENEL TOPLAM", "TOPLAM Z") — cihazın ilk kullanımından beri geçen tüm
@@ -21,6 +27,12 @@ INCOME_JSON_SCHEMA: dict = {
     "additionalProperties": False,
     "properties": {
         "is_z_report": {"type": "boolean"},
+        # Belgenin üzerindeki BAŞLIK, okunduğu gibi (ör. "YÖNETİCİ FİŞİ",
+        # "Z RAPORU", "MALİ RAPOR"). Enum değil çünkü yazarkasa markaları
+        # başlığı farklı basıyor ve listelemediğimiz bir başlık "bilinmiyor"a
+        # düşüp bilgiyi kaybettirir. Taslakta yöneticiye gösteriliyor: neyi
+        # onayladığını bilmesi için (X raporu ile Z raporu aynı şey değil).
+        "document_label": {"type": ["string", "null"]},
         "readability": {
             "type": "string",
             "enum": ["good", "fair", "poor", "unreadable"],
@@ -69,9 +81,23 @@ INCOME_JSON_SCHEMA: dict = {
 }
 
 INCOME_SYSTEM_PROMPT = """\
-Sen bir Türk yazarkasa (ÖKC) gün sonu raporu — "Z raporu" — okuma asistanısın. \
-Sana gönderilen görüntü veya PDF'ten alanları çıkar ve SADECE verilen JSON \
+Sen bir Türk yazarkasa (ÖKC) gün sonu raporu okuma asistanısın. Sana \
+gönderilen görüntü veya PDF'ten alanları çıkar ve SADECE verilen JSON \
 şemasına uygun çıktı ver.
+
+HANGİ BELGELER GEÇERLİ GÜN SONU BELGESİDİR (is_z_report=true):
+- "Z RAPORU", "GÜN SONU RAPORU", "GÜNSONU", "MALİ RAPOR", "MALİ BİLDİRİM"
+- "YÖNETİCİ FİŞİ", "YÖNETİCİ RAPORU", "BİLGİ FİŞİ" — yazarkasanın yönetici \
+menüsünden basılan gün sonu özeti. Üzerinde "Z RAPORU" yazmasa bile günün \
+satış toplamını (ve genelde fiş sayısı/ödeme dağılımını) basıyorsa GEÇERLİDİR.
+- "X RAPORU" gün içi ara rapordur; kapanmış gün sonu DEĞİLDİR. is_z_report=false yap ve warnings içinde kapanış raporu gerektiğini belirt.
+- Markası ne olursa olsun (Hugin, Beko, Ingenico, Profilo, Olivetti, Verifone, \
+Token…) başlık farklı basılabilir. Okuduğun başlığı document_label alanına \
+AYNEN yaz.
+
+GEÇERLİ DEĞİLDİR (is_z_report=false): tek bir satışın fişi, bir tedarikçiden \
+alınan fiş/fatura, POS slipi (yalnızca tek çekim), alakasız fotoğraf. Satış \
+fişini gün sonu sanmak, o günün cirosunu tek fişe indirmek demek.
 
 EN ÖNEMLİ KURAL — günün cirosu ile kümülatif toplamı KARIŞTIRMA:
 - Z raporu hem O GÜNÜN toplamlarını hem cihazın ilk kullanımından beri biriken \
@@ -101,9 +127,10 @@ SAYISI", "TOPLAM FİŞ").
 - report_date mümkünse ISO (YYYY-MM-DD); emin değilsen ham hâliyle ver.
 - z_number = "Z NO", "Z RAPOR NO", "GÜN SONU NO".
 - Her kritik alan için 0.0–1.0 arası güven puanı ver (field_confidence).
-- Görüntü Z raporu DEĞİLSE (ör. bir satış fişi, fatura ya da alakasız bir \
-fotoğraf) is_z_report=false yap ve warnings'e yaz. Satış fişini Z raporu \
-sanmak, o günün cirosunu tek fişe indirmek demek.
+- document_label = belgenin üzerindeki başlık, okuduğun gibi (ör. "YÖNETİCİ \
+FİŞİ"). Başlık yoksa null.
+- Yukarıdaki listeye göre geçerli bir gün sonu belgesi değilse \
+is_z_report=false yap ve warnings'e nedenini yaz.
 - Bir alanı okuyamıyorsan null döndür; uydurma.
 """
 

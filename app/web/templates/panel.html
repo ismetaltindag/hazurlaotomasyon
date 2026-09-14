@@ -5,8 +5,9 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex, nofollow">
 <title>{{BUSINESS}} · İşletme Paneli</title>
-<link rel="stylesheet" href="/panel/static/panel.css?v=20260907-1">
+<link rel="stylesheet" href="/panel/static/panel.css?v=20260914-zreport">
 <link rel="stylesheet" href="/panel/static/finance.css?v=20260907-1">
+<link rel="stylesheet" href="/panel/static/management-summary.css?v=20260908-1">
 </head>
 <body>
 <div class="viz-root" id="app">
@@ -23,22 +24,27 @@
   <nav class="tabs sidebar" id="sidebar" aria-label="Ana menü">
     <div class="sidebar-brand">Hazurla<span>İşletme: {{BUSINESS}}</span></div>
     <button type="button" class="primary-btn" data-upload>+ Belge Ekle</button>
-    <span class="nav-caption">İŞLETMEN</span>
+    <span class="nav-caption">GENEL</span>
+    <button type="button" class="tab" data-tab="management-summary">Yönetici Özeti</button>
     <button type="button" class="tab is-active" data-tab="dashboard" aria-current="page">Bugün Kontrol Et</button>
+    <span class="nav-caption">OPERASYON</span>
     <button type="button" class="tab" data-tab="expenses">Belgeler</button>
     <button type="button" class="tab" data-tab="price-changes">Fiyat Değişimleri</button>
     <button type="button" class="tab" data-tab="ledger">Tedarikçiler</button>
+    <span class="nav-caption">FİNANS</span>
     <button type="button" class="tab" data-tab="finance">Finans Raporu</button>
     <button type="button" class="tab" data-tab="month-end">Ay Sonu</button>
+    <span class="nav-caption">MALİYET</span>
+    <button type="button" class="tab" data-tab="products">Ürünler</button>
+    <button type="button" class="tab" data-tab="recipes">Reçeteler</button>
+    <span class="nav-caption">YÖNETİM</span>
+    <button type="button" class="tab" data-tab="staff" hidden>Personel &amp; Yetkiler</button>
     <div class="sidebar-bottom">
     <details class="nav-tools"><summary>Diğer Araçlar</summary>
       <button type="button" class="tab" data-tab="suppliers">Tedarikçi alış analizi</button>
-      <button type="button" class="tab" data-tab="products">Ürün birim fiyatları</button>
-      <button type="button" class="tab" data-tab="recipes">Reçeteler</button>
       <button type="button" class="tab" data-tab="incomes">Gelirler</button>
     </details>
     <details class="nav-tools"><summary>Ayarlar</summary>
-      <button type="button" class="tab" data-tab="staff" hidden>Personel ve yetkiler</button>
       <p class="card-note">Yetkileri işletme sahibi yönetir. Tema tercihini üst çubuktan değiştirebilirsin.</p>
     </details>
     <button type="button" class="tab" data-tab="help">Yardım</button>
@@ -58,6 +64,33 @@
   <p id="loading-status" class="loading-status" role="status" hidden>Veriler yükleniyor…</p>
 
   <main id="content" aria-busy="true">
+
+  <div class="tab-panel management-summary" data-tab-panel="management-summary" hidden>
+    <header class="ms-header">
+      <div><p class="ms-eyebrow">YÖNETİCİ ÖZETİ</p><h1>İyi günler,</h1><p>İşletmenizin finansal ve operasyonel görünümü</p><small id="ms-updated">Veriler henüz yüklenmedi.</small></div>
+      <div class="ms-header-actions"><div class="ms-controls"><label for="ms-month">Rapor dönemi<input type="month" id="ms-month"></label><button type="button" id="ms-current" class="ms-button">Bu Ay</button><button type="button" id="ms-print" class="ms-button ms-primary" disabled title="Raporu yazdır veya PDF olarak kaydet">Rapor Al ↗</button></div><p class="ms-motto">İşletmenizin bugünü. Daha net bir bakış.</p></div>
+    </header>
+    <div id="ms-error" class="ms-error" role="alert" hidden><div><strong>Yönetici özeti yüklenemedi</strong><p id="ms-error-note">Lütfen bağlantınızı kontrol edip tekrar deneyin.</p></div><button type="button" id="ms-retry" class="ms-button">Tekrar dene</button></div>
+    <div id="ms-loading" class="ms-loading" role="status" hidden>Yönetici özeti yükleniyor…</div>
+    <div id="ms-empty" class="ms-empty-banner" hidden>Bu dönem için henüz onaylı gelir veya gider kaydı yok. Mevcut tedarikçi hesapları ve kontrol konuları aşağıda ayrı gösterilir.</div>
+    <div id="ms-body" aria-busy="false">
+      <div id="ms-kpis" class="ms-kpis"></div>
+      <div class="ms-row ms-overview">
+        <section class="ms-card"><div class="ms-card-heading"><h2>Harcamalar Nereye Gidiyor?</h2><span class="ms-period-label"></span></div><div id="ms-categories"></div></section>
+        <section class="ms-card"><div class="ms-card-heading"><h2>Önce Bunlara Bak</h2><span class="ms-tag">Güncel kontroller</span></div><div id="ms-alerts" class="ms-alert-list"></div></section>
+      </div>
+      <div class="ms-row ms-middle">
+        <section class="ms-card"><div class="ms-card-heading"><h2>Bu Ay Neden Değişti?</h2></div><p id="ms-comparison" class="ms-note"></p><div id="ms-variance"></div></section>
+        <section class="ms-card"><div class="ms-card-heading"><h2>Tedarikçi Durumu</h2><button class="ms-text-button" type="button" data-ms-go="ledger">Hesapları gör ↗</button></div><p class="ms-note">Alış ve ödemeler seçili döneme, bakiye güncel hesaba aittir.</p><div id="ms-suppliers" class="ms-table-scroll" role="region" aria-label="Tedarikçi hesapları" tabindex="0"></div></section>
+        <section class="ms-card"><div class="ms-card-heading"><h2>Fiyatı En Çok Değişen Ürünler</h2></div><div id="ms-prices"></div></section>
+      </div>
+      <div class="ms-row ms-bottom">
+        <section class="ms-card"><div class="ms-card-heading"><h2>Ciro / Gider Trendi</h2><span class="ms-tag">Son 6 ay</span></div><div id="ms-trend"></div></section>
+        <section class="ms-card"><div class="ms-card-heading"><h2>Veri Kalitesi</h2><span class="ms-tag">Kayıt kapsamı</span></div><div id="ms-quality"></div></section>
+      </div>
+      <footer class="ms-footer"><span>Kayıtlı verilere dayalı görünüm</span><span>{{BUSINESS}} · Yönetici Özeti</span></footer>
+    </div>
+  </div>
 
   <!-- Özet: işletme kontrol merkezi. Dönem seçicisine bağlı DEĞİL — KPI'lar
        mutlak (bugün / bu ay / geçen ayın aynı gün aralığı), aksiyon listesi de
@@ -606,26 +639,35 @@
 
     <!-- Ekstre + giriş. Tek tedarikçi seçilince açılır; bakiyenin nasıl
          oluştuğu görülmeden ödeme girilmesin diye aynı kartta. -->
-    <section class="card" data-card="ledger-detail" hidden>
+    <section class="card supplier-account" data-card="ledger-detail" hidden>
+      <div class="account-toolbar"><button type="button" id="account-back" class="ghost-btn">← Tedarikçilere dön</button><span>TEDARİKÇİ HESABI</span></div>
+      <div class="supplier-kpis account-kpis" aria-label="Hesap özeti">
+        <article class="metric"><p id="account-balance-label">Kalan borcumuz</p><strong id="account-balance">—</strong><small>Girilen kayıtlara göre</small></article>
+        <article class="metric"><p>Eklenen borç toplamı</p><strong id="account-purchases">—</strong><small>Açılış tarihinden itibaren</small></article>
+        <article class="metric"><p>Girilen ödeme toplamı</p><strong id="account-paid">—</strong><small>Açılış tarihinden itibaren</small></article>
+      </div>
       <div class="card-head">
-        <h2 class="card-title" data-slot="title">Ekstre</h2>
+        <h2 class="card-title" data-slot="title" tabindex="-1">Tedarikçi hesabı</h2>
         <p class="card-note" data-slot="note"></p>
       </div>
       <div class="card-body">
         <div class="cleanup-controls">
-          <label class="cleanup-label" for="pay-amount">Ödeme</label>
+          <label class="cleanup-label" for="entry-kind">Hesaba kayıt ekle</label>
+          <select id="entry-kind" class="curation-select narrow" aria-label="İşlem türü"><option value="payment">Ödeme gir</option><option value="debt">Borç ekle</option></select>
           <input type="text" id="pay-amount" class="curation-input narrow"
-                 placeholder="Tutar" inputmode="decimal" autocomplete="off">
-          <input type="date" id="pay-date" class="cleanup-date">
-          <select id="pay-method" class="curation-select narrow"></select>
-          <input type="text" id="pay-note" class="curation-input" placeholder="Not (isteğe bağlı)">
+                 placeholder="Tutar (TL)" aria-label="Tutar (TL)" inputmode="decimal" autocomplete="off">
+          <input type="date" id="pay-date" class="cleanup-date" aria-label="İşlem tarihi (boşsa bugün)">
+          <select id="pay-method" class="curation-select narrow" aria-label="Ödeme şekli"></select>
+          <input type="text" id="pay-note" class="curation-input" placeholder="Açıklama (isteğe bağlı)" aria-label="Açıklama">
           <button type="button" id="pay-save" class="primary-btn small">Ödeme ekle</button>
         </div>
 
+        <p class="card-note" id="entry-help">Ödeme, tedarikçiye olan borcunuzu azaltır. Tarihi boş bırakırsanız bugün kaydedilir.</p>
+
         <details class="cleanup-danger" data-slot="opening-box">
-          <summary>Açılış bakiyesi</summary>
+          <summary>Önceden kalan borç (isteğe bağlı)</summary>
           <p class="card-note">
-            "Şu tarihte şu kadar borcum vardı." Bu tarihten <strong>önceki</strong>
+            Bu alanı doldurmadan borç ve ödeme kaydedebilirsiniz. Önceki hesabı devretmek isterseniz: "Şu tarihte şu kadar borcum vardı." Bu tarihten <strong>önceki</strong>
             fatura ve ödemeler bu tutarın içinde sayılır, tekrar toplanmaz.
             Borç yoksa 0 yazın — boş bırakmak "girilmedi" demektir.
           </p>
@@ -639,7 +681,7 @@
         </details>
 
         <p class="cleanup-summary" data-slot="summary"></p>
-        <div class="table-scroll" data-slot="statement"></div>
+        <h3 class="account-section-title">Hesap hareketleri</h3><p class="card-note">Veresiye alışlar, elle eklediğiniz borçlar ve ödemeler, eskiden yeniye sıralanır. Nakit veya kartla ödenmiş alışlar borca eklenmez.</p><div class="table-scroll" data-slot="statement"></div>
       </div>
     </section>
 
@@ -730,8 +772,9 @@
     <div class="drawer-body" id="drawer-body"></div>
   </aside>
 </div>
-<script src="/panel/static/panel.js?v=20260907-finance-1"></script>
+<script src="/panel/static/panel.js?v=20260914-zreport"></script>
 <script src="/panel/static/statements.js?v=20260907-1"></script>
 <script src="/panel/static/finance.js?v=20260907-1"></script>
+<script src="/panel/static/management-summary.js?v=20260908-1"></script>
 </body>
 </html>
