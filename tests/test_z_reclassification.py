@@ -343,12 +343,28 @@ async def test_incomplete_cached_z_data_falls_back_to_vision(env, monkeypatch, z
     assert provider.extract.call_args.kwargs["profile"] is INCOME_PROFILE
 
 
-def test_expense_profile_exposes_nullable_z_report_data():
-    prop = EXPENSE_PROFILE.json_schema["properties"]["z_report_data"]
-    assert any(option.get("type") == "null" for option in prop["anyOf"])
-    fields = prop["anyOf"][0]["properties"]
-    assert {"document_label", "report_date", "z_number", "gross_total_raw",
-            "vat_total_raw", "subtotal_raw", "ticket_count", "payment_breakdown"} <= set(fields)
+def test_expense_profile_exposes_optional_z_report_data():
+    schema = EXPENSE_PROFILE.json_schema
+    assert "z_report_data" not in schema["required"]
+    prop = schema["properties"]["z_report_data"]
+    assert prop["type"] == "object"
+    assert "anyOf" not in prop
+    assert "required" not in prop
+
+    fields = prop["properties"]
+    for name in (
+        "document_label", "report_date", "z_number", "register_id",
+        "gross_total_raw", "vat_total_raw", "subtotal_raw",
+    ):
+        assert fields[name]["type"] == "string"
+    assert fields["ticket_count"]["type"] == "integer"
+
+    breakdown = fields["payment_breakdown"]
+    assert breakdown["type"] == "object"
+    assert "anyOf" not in breakdown
+    assert "required" not in breakdown
+    for name in ("cash_raw", "card_raw", "meal_card_raw", "other_raw"):
+        assert breakdown["properties"][name]["type"] == "string"
 
 
 def test_legacy_and_malformed_cache_are_unusable(env=None):
