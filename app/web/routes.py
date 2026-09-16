@@ -566,7 +566,10 @@ async def decide_merge(
         )
 
     if accept:
-        target, source_name = await registry.accept_merge(session, suggestion, person)
+        try:
+            target, source_name = await registry.accept_merge(session, suggestion, person)
+        except ValueError as exc:
+            return JSONResponse({"error": str(exc)}, status_code=409)
         message = f"Birleştirildi: “{source_name}” → “{target.name}”"
     else:
         await registry.reject_merge(session, suggestion, person)
@@ -1059,12 +1062,17 @@ async def edit_receipt(
         raise HTTPException(status_code=400, detail="Geçersiz istek gövdesi.")
 
     try:
-        changed, warnings = await svc.apply_edits(session, receipt, person, changes)
-    except svc.EditError as exc:
+        if receipt.kind is ReceiptKind.income:
+            changed, warnings = await income.apply_identity_edits(session, receipt, person, changes)
+        else:
+            changed, warnings = await svc.apply_edits(session, receipt, person, changes)
+    except (svc.EditError, income.ReclassifyError) as exc:
         return JSONResponse({"error": str(exc)}, status_code=400)
 
     note = ""
-    if changed and receipt.status == ReceiptStatus.approved:
+    if changed and receipt.kind is ReceiptKind.expense and (
+        receipt.status == ReceiptStatus.approved or "status" in changed
+    ):
         # Onaylı kayıt düzeltildiyse tablodaki satır artık yanlış — hemen tazele.
         note = await _sync_sheets(session, receipt_id)
 
@@ -1218,7 +1226,10 @@ async def decide_receipt(
         )
 
     if action == "approve":
-        await svc.approve(session, receipt, person)
+        try:
+            await svc.approve(session, receipt, person)
+        except svc.EditError as exc:
+            return JSONResponse({"error": str(exc)}, status_code=409)
         message = "Fişiniz onaylandı. ✅"
     else:
         await svc.reject(session, receipt, person)

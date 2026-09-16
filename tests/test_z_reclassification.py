@@ -26,7 +26,7 @@ def result(**changes):
         "is_z_report": True, "document_label": "YÖNETİCİ FİŞİ",
         "readability": "good", "report_date": "2026-09-13",
         "gross_total_raw": "2.400,00", "vat_total_raw": "400",
-        "subtotal_raw": "2000", "z_number": "123", "ticket_count": 20,
+        "subtotal_raw": "2000", "z_number": "123", "register_id": "KASA-1", "ticket_count": 20,
         "payment_breakdown": {"cash_raw": "1000", "card_raw": "1400"},
         "warnings": [],
     }
@@ -87,7 +87,8 @@ async def test_convert_manager_slip_preserves_file_and_requires_approval(env):
         detail = await api.build_detail(session, 1)
         assert detail["income"]["gross_total"]["text"]
         assert detail["income"]["document_label"] == "YÖNETİCİ FİŞİ"
-        assert detail["editable"] is False and detail["decidable"] is True
+        assert detail["editable"] is True and detail["decidable"] is True
+        assert detail["fields"]["register_id"] == "KASA-1"
         inbox = await api.build_inbox(session)
         assert inbox["items"][0]["total"]["value"] == 2400
         assert inbox["items"][0]["missing"] == []
@@ -284,7 +285,7 @@ async def test_telegram_staff_conversion_requires_manager_approval(env, monkeypa
 def cached_expense_data(**z_changes):
     z = {"document_label": "YÖNETİCİ FİŞİ", "report_date": "2026-09-13",
          "gross_total_raw": "2.400,00", "vat_total_raw": "400",
-         "subtotal_raw": "2000", "z_number": "123", "ticket_count": 20,
+         "subtotal_raw": "2000", "z_number": "123", "register_id": "KASA-1", "ticket_count": 20,
          "payment_breakdown": {"cash_raw": "1000", "card_raw": "1400"}}
     z.update(z_changes)
     return {"document_type": "z_report", "readability": "good",

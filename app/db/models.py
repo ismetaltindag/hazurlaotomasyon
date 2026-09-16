@@ -279,11 +279,9 @@ class DailyIncome(Base, TimestampMixin):
     `ExpenseRecord` ile bilerek simetrik: aynı belge makinesinden geçiyor, aynı
     şekilde onaylandığında kesinleşiyor.
 
-    **Tarih üzerinde unique kısıt yok.** İki yazarkasası olan bir işletme aynı
-    gün iki Z raporu basar; kısıt koymak ikinci kasayı sisteme sokulamaz hâle
-    getirirdi. Aynı tarihe ikinci kayıt girildiğinde bu bir *şüphe* olarak
-    bildiriliyor, engel olarak değil — tedarikçi birleştirme ve mükerrer fiş
-    kararlarındaki aynı kural.
+    Farklı kasalar aynı gün rapor verebilir. Onaylı raporlar tarih + kasa +
+    Z numarası üzerinden tekil kimlik alır; eski kimliği eksik kayıtlar
+    yönetim raporunda kısmi veri olarak gösterilir.
     """
 
     __tablename__ = "daily_incomes"
@@ -296,6 +294,9 @@ class DailyIncome(Base, TimestampMixin):
         DateTime(timezone=True), index=True
     )
     z_number: Mapped[str | None] = mapped_column(String(32))
+    register_id: Mapped[str | None] = mapped_column(String(64))
+    # Only approved reports claim an identity; drafts and rejected copies may coexist.
+    approved_identity: Mapped[str | None] = mapped_column(String(64), unique=True, index=True)
     currency: Mapped[str] = mapped_column(String(3), default="TRY")
 
     # Para alanları — DECIMAL. `gross_total` müşterinin ödediği, yani KDV dahil.

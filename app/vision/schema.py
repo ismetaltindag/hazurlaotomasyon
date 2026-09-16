@@ -96,6 +96,7 @@ EXTRACTION_JSON_SCHEMA: dict = {
                      "document_label": {"type": ["string", "null"]},
                      "report_date": {"type": ["string", "null"]},
                      "z_number": {"type": ["string", "null"]},
+                     "register_id": {"type": ["string", "null"]},
                      "gross_total_raw": {"type": ["string", "null"]},
                      "vat_total_raw": {"type": ["string", "null"]},
                      "subtotal_raw": {"type": ["string", "null"]},
@@ -146,7 +147,7 @@ Tedarikçi, alış tutarı ve ürün satırı çıkarma; bunlar gelir olabilir.
 - Belirsiz bir raporu gider olarak doldurma: unsupported ve açıklayıcı uyarı
 döndür. Normal bir alış fişini yalnızca Z NO/EKÜ bulunduğu için reddetme.
 
-For a confirmed Z report, populate z_report_data with the daily report fields when safely readable; never use cumulative/lifetime totals as gross_total_raw, and return null when daily revenue or date is uncertain.
+For a confirmed Z report, include register_id from the fixed register/device serial printed on the report (null if absent, never invent one). Populate z_report_data with the daily report fields when safely readable; never use cumulative/lifetime totals as gross_total_raw, and return null when daily revenue or date is uncertain.
 
 Kurallar:
 - Para tutarlarını OKUDUĞUN HAM haliyle döndür (ör. "2.840,50 TL" -> "2.840,50"). \

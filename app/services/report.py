@@ -381,7 +381,8 @@ async def fetch_rows(
 
     uploader = aliased(Personnel, name="uploader")
     approver = aliased(Personnel, name="approver")
-    eff_date = func.coalesce(ExpenseRecord.document_date, ExpenseRecord.created_at)
+    from app.services.effective_dates import expense_date_sql
+    eff_date = expense_date_sql()
 
     stmt = (
         select(

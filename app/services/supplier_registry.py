@@ -30,6 +30,8 @@ from app.core.enums import MergeStatus
 from app.db.models import (
     AuditLog,
     ExpenseRecord,
+    Payment,
+    LineItem,
     Personnel,
     Supplier,
     SupplierAlias,
@@ -260,19 +262,53 @@ async def pending_suggestion(
     )
 
 
-async def accept_merge(
+async def _accept_merge(
     session: AsyncSession, suggestion: SupplierMergeSuggestion, manager: Personnel
 ) -> tuple[Supplier, str]:
     """Öneriyi kabul eder: source'un her şeyi candidate'a taşınır.
 
     Geri dönüş: (kalan tedarikçi, taşınan kaynağın adı).
     """
-    source = await session.get(Supplier, suggestion.source_supplier_id)
-    target = await session.get(Supplier, suggestion.candidate_supplier_id)
+    suggestion = await session.scalar(select(SupplierMergeSuggestion)
+        .where(SupplierMergeSuggestion.id == suggestion.id).with_for_update()
+        .execution_options(populate_existing=True))
+    if suggestion is None or suggestion.status != MergeStatus.pending:
+        raise ValueError("Bu birleştirme önerisi artık beklemiyor.")
+    ids = sorted({suggestion.source_supplier_id, suggestion.candidate_supplier_id})
+    suppliers = {s.id: s for s in await session.scalars(
+        select(Supplier).where(Supplier.id.in_(ids)).order_by(Supplier.id)
+        .with_for_update().execution_options(populate_existing=True))}
+    source = suppliers.get(suggestion.source_supplier_id)
+    target = suppliers.get(suggestion.candidate_supplier_id)
     if source is None or target is None:
         raise ValueError("Birleştirilecek tedarikçi bulunamadı.")
 
+    if source.id == target.id or source.merged_into_id or target.merged_into_id:
+        raise ValueError("Birleştirme hedefleri değişmiş; öneriyi yeniden değerlendirin.")
+    if (_as_utc(source.opening_balance_date) != _as_utc(target.opening_balance_date)
+            or (source.opening_balance is None) != (target.opening_balance is None)):
+        raise ValueError("Açılış bakiyeleri önce uzlaştırılmalı: iki bakiye de bilinmeli ve tarihleri aynı olmalı.")
+
+    opening_fields = ("opening_balance", "opening_balance_date", "opening_balance_by_id",
+                      "opening_balance_at", "opening_balance_note")
+    openings = {label: {f: str(getattr(s, f)) if getattr(s, f) is not None else None
+                        for f in opening_fields} for label, s in (("source", source), ("target", target))}
+    moved = {}
+    for model in (Payment, SupplierDebt, ExpenseRecord, LineItem, SupplierAlias):
+        moved[model.__tablename__] = list(await session.scalars(
+            select(model.id).where(model.supplier_id == source.id)))
+    if source.opening_balance is not None:
+        target.opening_balance += source.opening_balance
+        target.opening_balance_by_id = manager.id
+        target.opening_balance_at = datetime.now(timezone.utc)
+        target.opening_balance_note = f"Birleştirme #{suggestion.id}; önceki bakiyeler denetim kaydında."
+    for field in opening_fields:
+        setattr(source, field, None)
+
     source_name = source.name
+    for model in (Payment, LineItem):
+        await session.execute(update(model).where(model.supplier_id == source.id)
+                              .values(supplier_id=target.id))
 
     # Manual account debts follow the same canonical supplier as documents.
     await session.execute(
@@ -320,7 +356,8 @@ async def accept_merge(
     await session.execute(
         update(SupplierMergeSuggestion)
         .where(
-            SupplierMergeSuggestion.source_supplier_id == source.id,
+            ((SupplierMergeSuggestion.source_supplier_id == source.id)
+             | (SupplierMergeSuggestion.candidate_supplier_id == source.id)),
             SupplierMergeSuggestion.id != suggestion.id,
             SupplierMergeSuggestion.status == MergeStatus.pending,
         )
@@ -344,16 +381,32 @@ async def accept_merge(
             actor_id=manager.id,
             action="supplier_merge",
             receipt_id=suggestion.receipt_id,
-            old_value={"source": source_name, "source_id": source.id},
+            old_value={"source": source_name, "source_id": source.id, "openings": openings},
             new_value={
                 "target": target.name,
                 "target_id": target.id,
                 "score": str(suggestion.score),
+                "moved_ids": moved,
+                "opening_balance": str(target.opening_balance) if target.opening_balance is not None else None,
             },
         )
     )
-    await session.commit()
+    await session.flush()
     return target, source_name
+
+
+async def accept_merge(
+    session: AsyncSession, suggestion: SupplierMergeSuggestion, manager: Personnel
+) -> tuple[Supplier, str]:
+    """Move every accounting fact and its audit in a single transaction."""
+    try:
+        async with session.begin_nested():
+            result = await _accept_merge(session, suggestion, manager)
+        await session.commit()
+        return result
+    except Exception:
+        await session.rollback()
+        raise
 
 
 async def reject_merge(

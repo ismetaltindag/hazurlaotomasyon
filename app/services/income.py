@@ -20,6 +20,8 @@ Tasarımın kuralları:
 """
 from __future__ import annotations
 
+import hashlib
+import json
 import logging
 import re
 from dataclasses import dataclass, field
@@ -28,6 +30,7 @@ from decimal import Decimal
 
 from sqlalchemy import delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import aliased
 
 from app.core.enums import MergeStatus, ReceiptKind, ReceiptStatus, Role
@@ -171,7 +174,8 @@ async def apply_extraction(
             if report_date
             else None
         ),
-        z_number=d.get("z_number"),
+        z_number=identity_text(d.get("z_number"), 32),
+        register_id=identity_text(d.get("register_id"), 64),
         subtotal=subtotal,
         vat_total=vat,
         gross_total=gross,
@@ -185,6 +189,8 @@ async def apply_extraction(
     if not is_z:
         warnings.insert(0, "Bu belge gün sonu raporuna benzemiyor.")
     warnings += check_consistency(income)
+    if not income.register_id or not income.z_number:
+        warnings.append("Kasa kimliği ve Z numarası eksik; onaydan önce tamamlayın.")
 
     if report_date is not None:
         same_day = await incomes_on(session, report_date)
@@ -200,7 +206,7 @@ async def apply_extraction(
     # bilemez. Gider tarafındaki `needs_information` durumunun karşılığı.
     receipt.status = (
         ReceiptStatus.pending_approval
-        if (gross is not None and report_date is not None and is_z)
+        if (gross is not None and report_date is not None and is_z and income.register_id and income.z_number)
         else ReceiptStatus.needs_information
     )
 
@@ -352,11 +358,93 @@ async def reclassify_as_income(
         raise
 
 
+def identity_text(value, limit):
+    text = " ".join(str(value or "").split()).upper()
+    if len(text) > limit:
+        raise ReclassifyError(f"Kasa/Z kimliği en fazla {limit} karakter olabilir.")
+    return text or None
+
+
+def identity_key(record):
+    register = identity_text(record.register_id, 64)
+    number = identity_text(record.z_number, 32)
+    if not record.report_date or not register or not number:
+        return None
+    if number.isdecimal():
+        number = str(int(number))
+    payload = [rpt.as_local(record.report_date).date().isoformat(), register, number]
+    return hashlib.sha256(json.dumps(payload, ensure_ascii=True).encode()).hexdigest()
+
+
+async def validate_identity(session, record):
+    key = identity_key(record)
+    if key is None:
+        raise ReclassifyError("Rapor tarihi, kasa kimliği ve Z numarası olmadan onaylanamaz.")
+    # Includes legacy approved records which have no stored identity claim yet.
+    for other in await incomes_on(session, rpt.as_local(record.report_date).date()):
+        if other.receipt_id == record.receipt_id or identity_key(other) != key:
+            continue
+        status = await session.scalar(select(Receipt.status).where(Receipt.id == other.receipt_id))
+        if status == ReceiptStatus.approved:
+            raise ReclassifyError(f"Aynı tarih, kasa ve Z numarası #{other.receipt_id} belgesinde onaylı.")
+
+
+async def apply_identity_edits(session, receipt, actor, changes):
+    """Correct report identity without inventing sales or silently removing approval."""
+    allowed = {"register_id", "z_number", "report_date"}
+    if set(changes) - allowed:
+        raise ReclassifyError("Yalnızca rapor tarihi, kasa kimliği ve Z numarası düzenlenebilir.")
+    try:
+        async with session.begin_nested():
+            receipt = await session.scalar(select(Receipt).where(Receipt.id == receipt.id)
+                .with_for_update().execution_options(populate_existing=True))
+            if receipt.kind != ReceiptKind.income or receipt.status not in {
+                ReceiptStatus.approved, ReceiptStatus.pending_approval, ReceiptStatus.needs_information,
+            }:
+                raise ReclassifyError("Bu gün sonu raporu düzenlenemez.")
+            record = await session.scalar(select(DailyIncome).where(DailyIncome.receipt_id == receipt.id))
+            if record is None:
+                raise ReclassifyError("Gelir kaydı bulunamadı.")
+            old, new = {}, {}
+            for field, value in changes.items():
+                if field == "report_date":
+                    value = expense_svc._parse_form_date(value)
+                else:
+                    value = identity_text(value, 64 if field == "register_id" else 32)
+                current = getattr(record, field)
+                if current != value:
+                    old[field] = str(current) if current is not None else None
+                    new[field] = str(value) if value is not None else None
+                    setattr(record, field, value)
+            if receipt.status == ReceiptStatus.approved:
+                await validate_identity(session, record)
+                record.approved_identity = identity_key(record)
+            elif new:
+                receipt.status = (ReceiptStatus.pending_approval
+                    if identity_key(record) and record.gross_total is not None
+                    and is_daily_report(receipt.raw_extraction or {})
+                    else ReceiptStatus.needs_information)
+            if new:
+                await expense_svc.audit(session, actor_id=actor.id, action="edit_income_identity",
+                    receipt_id=receipt.id, old=old, new=new, source="panel")
+        await session.commit()
+        return new, []
+    except IntegrityError:
+        await session.rollback()
+        raise ReclassifyError("Aynı tarih, kasa ve Z numarası zaten onaylı.") from None
+    except Exception:
+        await session.rollback()
+        raise
+
+
 async def approve(
     session: AsyncSession, receipt: Receipt, manager: Personnel
 ) -> DailyIncome | None:
+    receipt = await session.scalar(select(Receipt).where(Receipt.id == receipt.id)
+        .with_for_update().execution_options(populate_existing=True))
     income = await session.scalar(
         select(DailyIncome).where(DailyIncome.receipt_id == receipt.id)
+        .with_for_update().execution_options(populate_existing=True)
     )
     if (receipt.kind is not ReceiptKind.income
             or receipt.status is not ReceiptStatus.pending_approval
@@ -365,14 +453,19 @@ async def approve(
         raise ReclassifyError("Bu gün sonu raporu onaya hazır değil.")
     if not manager.is_active or manager.role not in {Role.admin, Role.manager}:
         raise ReclassifyError("Gün sonu onayı için yönetici yetkisi gerekiyor.")
-    if income:
-        income.approved_by_id = manager.id
-        income.approved_at = datetime.now(timezone.utc)
+    await validate_identity(session, income)
+    income.approved_identity = identity_key(income)
+    income.approved_by_id = manager.id
+    income.approved_at = datetime.now(timezone.utc)
     receipt.status = ReceiptStatus.approved
     await expense_svc.audit(
         session, actor_id=manager.id, action="approve_income", receipt_id=receipt.id
     )
-    await session.commit()
+    try:
+        await session.commit()
+    except IntegrityError:
+        await session.rollback()
+        raise ReclassifyError("Aynı tarih, kasa ve Z numarası zaten onaylı.") from None
     return income
 
 
@@ -422,6 +515,7 @@ class IncomeRow:
     other: Decimal | None
     ticket_count: int | None
     approver: str | None
+    register_id: str | None = None
 
 
 async def fetch_rows(
@@ -452,6 +546,7 @@ async def fetch_rows(
                 receipt_id=income.receipt_id,
                 report_date=rpt.as_local(income.report_date),
                 z_number=income.z_number,
+                register_id=income.register_id,
                 subtotal=_dec(income.subtotal),
                 vat=_dec(income.vat_total),
                 gross=_dec(income.gross_total) or ZERO,

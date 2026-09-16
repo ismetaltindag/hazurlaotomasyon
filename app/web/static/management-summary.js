@@ -43,6 +43,11 @@
     target.replaceChildren(box);
   }
   const notes = {
+    missing_z_days: 'Kapanmış günlerde eksik Z raporu var; ciro kısmi.',
+    missing_z_identity: 'Bazı Z raporlarının kasa kimliği veya Z numarası eksik.',
+    duplicate_z_reports: 'Mükerrer onaylı Z raporları nedeniyle ciro gösterilemiyor.',
+    income_history_incomplete: 'Dönemin başında gelir takibi henüz başlamamış.',
+    current_day_open: 'Bugün henüz kapanmadı; güncel dönem tutarı kısmi.',
     unsupported_currency: 'Para birimi uyumsuzluğu nedeniyle tutar gösterilemiyor.',
     missing_total: 'Eksik tutarlı kayıtlar var.',
     missing_opening_balance: 'Bazı açılış bakiyeleri eksik.',
@@ -84,6 +89,10 @@
         if (data.period.comparison_truncated) inner.append(el('small','ms-muted','Değişim eşit gün sayısıyla karşılaştırıldı.'));
       } else if (key !== 'supplier_debt') inner.append(el('p','ms-muted',number(kpi.previous_amount) && Number(kpi.previous_amount) === 0 ? 'Önceki dönem sıfır; yüzde hesaplanmıyor.' : 'Karşılaştırılabilir önceki dönem verisi yok.'));
       inner.append(el('small','ms-muted',help));
+      if (kpi.quality_status) inner.append(el('p', kpi.quality_status === 'complete' ? 'ms-muted' : 'ms-inline-warning',
+        {complete: 'Veri tam', partial: 'Veri kısmi', unavailable: 'Veri kullanılamıyor'}[kpi.quality_status]));
+      if (key === 'revenue' && kpi.previous_status?.quality_status !== 'complete')
+        inner.append(el('small','ms-muted','Önceki dönemin veri kapsamı tamamlanmadığı için değişim hesaplanmıyor.'));
       if (reason(kpi)) inner.append(el('p','ms-inline-warning',reason(kpi)));
       card.append(symbol, inner); target.append(card);
     });
@@ -132,6 +141,7 @@
       if (row.entity_type==='supplier' && Number.isInteger(id) && id>0) detail={tab:'ledger',supplierId:id};
       if (row.entity_type==='receipt' && Number.isInteger(id) && id>0) detail={receiptId:id};
       if (row.entity_type==='bank_report') detail={tab:'finance'};
+      if (row.entity_type==='income_report') detail={tab:'income'};
       if (detail && row.action_hint) item.append(button(row.action_hint,detail));
       target.append(item);
     });
@@ -210,7 +220,12 @@
       target.append(chart);
     } else target.append(el('p','ms-empty','Bu altı aylık dönemde henüz onaylı gelir veya gider kaydı yok.'));
     const wrap=el('div','ms-table-scroll'); wrap.tabIndex=0;wrap.setAttribute('role','region');wrap.setAttribute('aria-label','Aylık trend değerleri');
-    wrap.append(table(['Ay','Ciro','Gider'],rows.map(row=>[row.period+(row.is_partial?' (devam ediyor)':''),money(row.revenue,row.currency),money(row.expenses,row.currency)]),'Aylık ciro ve gider değerleri'));
+    wrap.append(table(['Ay','Ciro','Gider','Ciro verisi'],rows.map(row=>[
+      row.period+(row.is_partial?' (devam ediyor)':''),money(row.revenue,row.currency),money(row.expenses,row.currency),
+      {complete:'Tam',partial:'Kısmi',unavailable:'Kullanılamıyor'}[row.revenue_status?.quality_status] || '—'
+    ]),'Aylık ciro ve gider değerleri'));
+    if (rows.some(row => row.revenue_status?.quality_status === 'partial'))
+      target.append(el('p','ms-inline-warning','Bazı ayların ciro verisi kısmi. Eksik günler veya rapor kimlikleri nedeniyle aylar doğrudan karşılaştırılamayabilir.'));
     const details=el('details','ms-values'), summary=el('summary','','Aylık değerleri göster');
     details.append(summary,wrap);
     details.addEventListener('toggle',()=>{summary.textContent=details.open?'Aylık değerleri gizle':'Aylık değerleri göster';});

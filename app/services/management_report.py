@@ -75,6 +75,7 @@ def _period(month, now):
 
 def _status(rows, reasons=(), **extra):
     return dict(availability='unavailable' if reasons else 'ready' if rows else 'empty',
+                quality_status='unavailable' if reasons or not rows else 'complete',
                 reason_codes=sorted(set(reasons)), **extra)
 
 
@@ -89,6 +90,8 @@ def _issues(rows, metadata):
             reasons.add('unsupported_currency')
         if info['missing_total']:
             reasons.add('missing_total')
+        if info.get('duplicate_identity'):
+            reasons.add('duplicate_z_reports')
     return sorted(reasons)
 
 
@@ -114,6 +117,37 @@ def _kpi(current, aligned, previous, metadata, kind):
         comparison_status=_status(aligned, _issues(aligned, metadata) + _issues(previous, metadata)),
         previous_status=_status(previous, _issues(previous, metadata)),
     )
+
+
+def _income_quality(rows, records, metadata, start, end, today):
+    status = _status(rows, _issues(rows, metadata))
+    dates = [rpt.as_local(record.report_date).date() for record in records if record.report_date]
+    first = min(dates) if dates else None
+    begin = rpt.as_local(start).date()
+    last = min(rpt.as_local(end-timedelta(microseconds=1)).date(), today-timedelta(days=1))
+    have = {row.report_date.date() for row in rows if row.report_date}
+    missing = []
+    day = max(begin, first) if first else begin
+    while first and day <= last:
+        if day not in have:
+            missing.append(day.isoformat())
+        day += timedelta(days=1)
+    reasons = set(status['reason_codes'])
+    if missing:
+        reasons.add('missing_z_days')
+    if first and first > begin:
+        reasons.add('income_history_incomplete')
+    row_ids = {r.receipt_id for r in rows}
+    if any(record.receipt_id in row_ids and not income.identity_key(record) for record in records):
+        reasons.add('missing_z_identity')
+    if rpt.as_local(end-timedelta(microseconds=1)).date() >= today:
+        reasons.add('current_day_open')
+    if status['quality_status'] != 'unavailable' and reasons:
+        status.update(availability='partial', quality_status='partial')
+    return dict(status, reason_codes=sorted(reasons), missing_days=missing,
+                coverage_start=first.isoformat() if first else None,
+                coverage_through=last.isoformat(),
+                coverage_scope='calendar_days_since_first_approved_report')
 
 
 def _within(rows, start, end, field):
@@ -157,9 +191,17 @@ async def _build(session, *, month, now):
         _, _, total = normalize.reconcile_totals(record.subtotal, record.vat_total, record.grand_total)
         expense_meta[record.receipt_id] = dict(currency=record.currency, missing_total=total is None)
     income_records = (await session.execute(select(
-        DailyIncome.receipt_id, DailyIncome.currency, DailyIncome.gross_total, DailyIncome.report_date
+        DailyIncome.receipt_id, DailyIncome.currency, DailyIncome.gross_total, DailyIncome.report_date,
+        DailyIncome.register_id, DailyIncome.z_number
     ).join(Receipt, Receipt.id == DailyIncome.receipt_id).where(Receipt.status == ReceiptStatus.approved))).all()
-    income_meta = {row.receipt_id: dict(currency=row.currency, missing_total=row.gross_total is None) for row in income_records}
+    identity_groups = defaultdict(list)
+    for row in income_records:
+        key = income.identity_key(row)
+        if key:
+            identity_groups[key].append(row.receipt_id)
+    duplicate_ids = {rid for ids in identity_groups.values() if len(ids) > 1 for rid in ids}
+    income_meta = {row.receipt_id: dict(currency=row.currency, missing_total=row.gross_total is None,
+        duplicate_identity=row.receipt_id in duplicate_ids) for row in income_records}
 
     current = _within(expenses, start, end, 'doc_date')
     aligned = _within(expenses, start, compare_end, 'doc_date')
@@ -167,6 +209,14 @@ async def _build(session, *, month, now):
     current_income = _within(revenues, start, end, 'report_date')
     aligned_income = _within(revenues, start, compare_end, 'report_date')
     previous_income = _within(revenues, previous_start, previous_end, 'report_date')
+    today = now.astimezone(rpt.TZ).date()
+    revenue_quality = _income_quality(current_income, income_records, income_meta, start, end, today)
+    aligned_quality = _income_quality(aligned_income, income_records, income_meta, start, compare_end, today)
+    previous_quality = _income_quality(previous_income, income_records, income_meta, previous_start, previous_end, today)
+    revenue_kpi = _kpi(current_income, aligned_income, previous_income, income_meta, 'income')
+    revenue_kpi.update(revenue_quality, previous_status=previous_quality, comparison_status=aligned_quality)
+    if aligned_quality['quality_status'] != 'complete' or previous_quality['quality_status'] != 'complete':
+        revenue_kpi.update(absolute_change=None, percentage_change=None)
     expense_reasons = _issues(current, expense_meta)
     variance_reasons = _issues(aligned, expense_meta) + _issues(previous, expense_meta)
 
@@ -204,6 +254,18 @@ async def _build(session, *, month, now):
             unsafe_balances[record.supplier_id].add('missing_total')
 
     alerts = []
+    if revenue_quality['missing_days']:
+        alerts.append(_alert('missing_income_days', 'income_report', period['requested_month'],
+            'Eksik gün sonu raporları',
+            f"{len(revenue_quality['missing_days'])} kapanmış günde onaylı Z raporu yok; ciro kısmi.",
+            action='Gelirleri aç'))
+    for record in income_records:
+        if record.receipt_id in duplicate_ids:
+            alerts.append(_alert('duplicate_z_report', 'receipt', record.receipt_id,
+                'Mükerrer onaylı Z raporu', 'Aynı tarih, kasa ve Z numarası tekrar ediyor.', severity='critical'))
+        elif not income.identity_key(record):
+            alerts.append(_alert('missing_z_identity', 'receipt', record.receipt_id,
+                'Z raporunun kimliği eksik', 'Kasa kimliğini ve Z numarasını belge üzerinden tamamlayın.'))
     for record in expense_records:
         reasons = []
         meta = expense_meta[record.receipt_id]
@@ -290,7 +352,7 @@ async def _build(session, *, month, now):
         trend.append(dict(period=cursor.strftime('%Y-%m'), revenue=_amount(r, income_meta, 'income'),
             expenses=_amount(e, expense_meta, 'expense'), currency='TRY',
             revenue_count=len(r), expense_count=len(e),
-            revenue_status=_status(r, _issues(r, income_meta)), expense_status=_status(e, _issues(e, expense_meta)),
+            revenue_status=_income_quality(r, income_records, income_meta, a, b, today), expense_status=_status(e, _issues(e, expense_meta)),
             is_partial=period['is_partial'] and cursor == first, start=a.isoformat(), end_exclusive=b.isoformat()))
         cursor = (cursor.replace(day=28) + timedelta(days=4)).replace(day=1)
 
@@ -302,6 +364,9 @@ async def _build(session, *, month, now):
         unmatched_bank_movements=bank_pending, pending_reconciliation_movements=bank_pending,
         unclassified_bank_movements=None, supplier_opening_balance_warnings=balances.opening_missing_count,
         issues_total=len(alerts),
+        revenue_quality=revenue_quality,
+        missing_income_days=revenue_quality['missing_days'],
+        duplicate_z_reports=len(duplicate_ids),
         scopes=dict(approved_documents='selected_period_source_dates', pending_documents='all_time_undecided',
             duplicate_suspects='all_time_non_rejected_non_cancelled',
             unmatched_bank_movements='all_time_raw_import_rows_pending_legacy_decision_not_deduplicated',
@@ -314,11 +379,11 @@ async def _build(session, *, month, now):
         as_of=now.isoformat(), total_credit=None if debt_reasons else balances.total_credit,
         **_status(balances.rows, debt_reasons))
     if not debt_reasons and balances.opening_missing_count:
-        debt.update(availability='partial', reason_codes=['missing_opening_balance'])
+        debt.update(availability='partial', quality_status='partial', reason_codes=['missing_opening_balance'])
     return _serialize(dict(
         schema_version=1, generated_at=now.astimezone(timezone.utc).isoformat(), business_name=settings.business_name,
         period=period,
-        kpis=dict(revenue=_kpi(current_income, aligned_income, previous_income, income_meta, 'income'),
+        kpis=dict(revenue=revenue_kpi,
             expenses=_kpi(current, aligned, previous, expense_meta, 'expense'), supplier_debt=debt,
             open_issues=dict(count=len(alerts), critical_count=sum(a['severity']=='critical' for a in alerts),
                 warning_count=sum(a['severity']=='warning' for a in alerts), scope='all_time_current_controls')),
@@ -336,6 +401,6 @@ async def _build(session, *, month, now):
                 excluded_pairs=changes['excluded_pairs'], total=changes['total'], limit=10,
                 reason_codes=['incomparable_or_insufficient_history'] if changes['excluded_pairs'] else []),
             alerts=dict(availability='ready' if alerts else 'empty', scope='current_controls',
-                reason_codes=['bank_classification_account_not_selected', 'income_calendar_coverage_not_available']),
+                reason_codes=['bank_classification_account_not_selected']),
             trend=dict(availability='ready', scope='six_months_ending_selected_period')),
     ))

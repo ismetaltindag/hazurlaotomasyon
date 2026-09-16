@@ -1044,6 +1044,7 @@ function renderIncomes(data) {
       [
         { title: 'Fiş', num: true, render: (r) => String(r.receipt_id) },
         { title: 'Tarih', render: (r) => r.date },
+        { title: 'Kasa', render: (r) => r.register_id },
         { title: 'Z No', render: (r) => r.z_number },
         { title: 'Ciro', num: true, render: (r) => r.gross.text },
         { title: 'KDV', num: true, render: (r) => r.vat.text },
@@ -1237,8 +1238,14 @@ function renderInbox(data) {
 /* Onay/ret düğmeleri **yalnızca** bu panelde, fişin görüntüsünün yanında.
    Listeden tek tıkla onaylamak, belgeye bakmadan onaylamayı kolaylaştırırdı;
    bu sistemin tek amacı ise belgeye bakılması. */
+const INCOME_FIELDS = [
+  { key: 'report_date', label: 'Rapor tarihi', type: 'date' },
+  { key: 'register_id', label: 'Kasa kimliği', type: 'text' },
+  { key: 'z_number', label: 'Z numarası', type: 'text' },
+];
 const DETAIL_FIELDS = [
-  { key: 'supplier_name', label: 'Tedarikçi', type: 'text' },
+  { key: 'supplier_id', label: 'Kayıtlı tedarikçi', type: 'select', from: 'suppliers', empty: '(eşleşmemiş)' },
+  { key: 'supplier_name', label: 'Belgedeki tedarikçi adı', type: 'text' },
   { key: 'document_number', label: 'Belge no', type: 'text' },
   { key: 'document_date', label: 'Belge tarihi', type: 'date' },
   { key: 'document_type', label: 'Belge tipi', type: 'select', from: 'document_types' },
@@ -1412,8 +1419,7 @@ function renderDetail(detail) {
     const report = detail.income || {};
     const fields = [
       ['Belge başlığı', report.document_label || 'Gün sonu raporu'],
-      ['Rapor tarihi', report.report_date || '—'],
-      ['Z numarası', report.z_number || '—'],
+
       ['Günlük ciro', report.gross_total ? report.gross_total.text : '—'],
       ['KDV toplamı', report.vat_total ? report.vat_total.text : '—'],
       ['Fiş sayısı', report.ticket_count == null ? '—' : String(report.ticket_count)],
@@ -1425,9 +1431,12 @@ function renderDetail(detail) {
       field.appendChild(h('strong', 'income-field-value', value));
       form.appendChild(field);
     });
+    INCOME_FIELDS.forEach(field => form.appendChild(buildField(detail, field)));
     (report.warnings || []).forEach(w => form.appendChild(h('p', 'card-note', String(w))));
   } else {
     DETAIL_FIELDS.forEach((field) => form.appendChild(buildField(detail, field)));
+    if (detail.date_fallback) form.appendChild(h('p', 'card-note',
+      'Belge tarihi eksik; gider ve ürün döneminde kayıt tarihi kullanılıyor: ' + detail.effective_date));
   }
   form.addEventListener('submit', (event) => {
     event.preventDefault();
@@ -1520,7 +1529,7 @@ function collectChanges() {
   const detail = drawer.detail;
   const form = document.getElementById('detail-form');
   const changes = {};
-  DETAIL_FIELDS.forEach((field) => {
+  (detail.kind === 'income' ? INCOME_FIELDS : DETAIL_FIELDS).forEach((field) => {
     const input = form.elements[field.key];
     if (!input) return;
     if (input.value !== fieldValue(detail, field)) changes[field.key] = input.value;

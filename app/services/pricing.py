@@ -29,6 +29,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.enums import ReceiptStatus
 from app.db.models import ExpenseRecord, LineItem, Product, Receipt, Supplier
+from app.services.effective_dates import line_date_sql
 
 CENT = Decimal("0.0001")
 
@@ -111,7 +112,7 @@ def priced_filters() -> list:
 def _in_period(stmt: Select, start: datetime | None, end: datetime | None) -> Select:
     if start is not None:
         stmt = stmt.where(
-            LineItem.document_date >= start, LineItem.document_date < end
+            line_date_sql() >= start, line_date_sql() < end
         )
     return stmt
 
@@ -120,22 +121,22 @@ async def _last_purchase(
     session: AsyncSession, product_id: int, before: datetime | None = None
 ) -> PricePoint | None:
     stmt = (
-        select(LineItem, Supplier.name)
+        select(LineItem, Supplier.name, line_date_sql())
         .outerjoin(Supplier, LineItem.supplier_id == Supplier.id)
         .where(LineItem.product_id == product_id, *priced_filters())
-        .order_by(LineItem.document_date.desc(), LineItem.id.desc())
+        .order_by(line_date_sql().desc(), LineItem.id.desc())
         .limit(1)
     )
     if before is not None:
-        stmt = stmt.where(LineItem.document_date < before)
+        stmt = stmt.where(line_date_sql() < before)
 
     row = (await session.execute(stmt)).first()
     if row is None:
         return None
-    item, supplier_name = row
+    item, supplier_name, effective_date = row
     return PricePoint(
         receipt_id=item.receipt_id,
-        document_date=item.document_date,
+        document_date=effective_date,
         supplier_name=supplier_name,
         unit_price=Decimal(str(item.unit_price)),
         quantity=Decimal(str(item.quantity)) if item.quantity is not None else None,
@@ -157,30 +158,30 @@ async def comparable_changes(session: AsyncSession, *, start: datetime, end: dat
         LineItem.id.label('item_id'),
         func.dense_rank().over(
             partition_by=(LineItem.product_id, LineItem.supplier_id),
-            order_by=(LineItem.document_date.desc(), LineItem.receipt_id.desc()),
+            order_by=(line_date_sql().desc(), LineItem.receipt_id.desc()),
         ).label('position'),
-    ).where(*priced_filters(), LineItem.document_date < end).subquery()
+    ).where(*priced_filters(), line_date_sql() < end).subquery()
     rows = (await session.execute(
-        select(LineItem, Product.name, Supplier.name, ExpenseRecord.currency)
+        select(LineItem, Product.name, Supplier.name, ExpenseRecord.currency, line_date_sql())
         .join(ranked, ranked.c.item_id == LineItem.id)
         .join(Product, Product.id == LineItem.product_id)
         .join(Supplier, Supplier.id == LineItem.supplier_id)
         .join(ExpenseRecord, ExpenseRecord.receipt_id == LineItem.receipt_id)
         .where(ranked.c.position <= 2, Product.merged_into_id.is_(None), Supplier.merged_into_id.is_(None))
-        .order_by(LineItem.document_date.desc(), LineItem.receipt_id.desc(), LineItem.id.desc())
+        .order_by(line_date_sql().desc(), LineItem.receipt_id.desc(), LineItem.id.desc())
     )).all()
     groups = {}
     for row in rows:
         groups.setdefault((row[0].product_id, row[0].supplier_id), []).append(row)
     changes, excluded = [], 0
     for rows in groups.values():
-        current, product_name, supplier_name, currency = rows[0]
-        if rpt.as_local(current.document_date) < rpt.as_local(start):
+        current, product_name, supplier_name, currency, current_date = rows[0]
+        if rpt.as_local(current_date) < rpt.as_local(start):
             continue
         if len(rows) != 2:
             excluded += 1
             continue
-        previous, _, _, previous_currency = rows[1]
+        previous, _, _, previous_currency, previous_date = rows[1]
         if (current.receipt_id == previous.receipt_id
             or current.unit not in ('kg', 'lt') or current.unit != previous.unit
             or currency != 'TRY' or currency != previous_currency
@@ -199,8 +200,8 @@ async def comparable_changes(session: AsyncSession, *, start: datetime, end: dat
             vat_included=current.vat_included, vat_rate=current.vat_rate,
             previous_price=previous.unit_price, current_price=current.unit_price,
             percentage_change=rpt.change_percent(current.unit_price, previous.unit_price),
-            previous_date=rpt.as_local(previous.document_date).date().isoformat(),
-            current_date=rpt.as_local(current.document_date).date().isoformat(),
+            previous_date=rpt.as_local(previous_date).date().isoformat(),
+            current_date=rpt.as_local(current_date).date().isoformat(),
             previous_receipt_id=previous.receipt_id, current_receipt_id=current.receipt_id,
         ))
     changes.sort(key=lambda row: (-abs(row['percentage_change']), row['product_id'], row['supplier_id']))
@@ -298,12 +299,12 @@ async def purchases_on_date(
         .outerjoin(Product, LineItem.product_id == Product.id)
         .outerjoin(Supplier, LineItem.supplier_id == Supplier.id)
         .where(
-            LineItem.document_date >= start,
-            LineItem.document_date < end,
+            line_date_sql() >= start,
+            line_date_sql() < end,
             # "Ne aldım" sorusunun cevabı da yalnızca kesinleşmiş belgelerden
             # kurulur: onaylanmamış bir fişteki satır henüz bir alış değil.
             approved_receipt_filter(),
         )
-        .order_by(LineItem.document_date, LineItem.receipt_id, LineItem.line_no)
+        .order_by(line_date_sql(), LineItem.receipt_id, LineItem.line_no)
     )
     return [(item, product_name, supplier_name) for item, product_name, supplier_name in (await session.execute(stmt)).all()]

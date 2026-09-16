@@ -394,6 +394,7 @@ async def build_incomes(session: AsyncSession, period_key: str) -> dict:
                 "receipt_id": row.receipt_id,
                 "date": _date_text(row.report_date),
                 "z_number": row.z_number or "—",
+                "register_id": row.register_id or "—",
                 "gross": _money(row.gross),
                 "vat": _money(row.vat, dash=True),
                 "cash": _money(row.cash, dash=True),
@@ -573,6 +574,8 @@ AUDIT_TR: dict[str, str] = {
     "extract_income": "Gün sonu okundu",
     "reclassify_to_income": "Giderden gün sonuna çevrildi",
     "approve_income": "Gün sonu onaylandı",
+    "edit_income_identity": "Gün sonu kimliği düzeltildi",
+    "supplier_merge": "Tedarikçi birleştirildi",
     "detect_z_report": "Gün sonu raporu algılandı",
     "edit_payment": "Ödeme şekli değişti",
     "edit_fields": "Alan düzeltildi",
@@ -767,6 +770,7 @@ async def build_detail(session: AsyncSession, receipt_id: int) -> dict | None:
             "document_label": (receipt.raw_extraction or {}).get("document_label"),
             "report_date": _date_text(income_record.report_date if income_record else None),
             "z_number": income_record.z_number if income_record else None,
+            "register_id": income_record.register_id if income_record else None,
             "gross_total": money_field(income_record.gross_total if income_record else None),
             "vat_total": money_field(income_record.vat_total if income_record else None),
             "ticket_count": income_record.ticket_count if income_record else None,
@@ -775,7 +779,9 @@ async def build_detail(session: AsyncSession, receipt_id: int) -> dict | None:
                 for attr, _, label in income_service.PAYMENT_FIELDS
             ],
             "warnings": list((receipt.raw_extraction or {}).get("warnings") or [])
-                + (income_service.check_consistency(income_record) if income_record else []),
+                + (income_service.check_consistency(income_record) if income_record else [])
+                + (["Kasa kimliği ve Z numarası tamamlanmadan onaylanamaz."]
+                   if income_record and not income_service.identity_key(income_record) else []),
         }
         if income_record and income_record.approved_by_id:
             approver = await session.get(Personnel, income_record.approved_by_id)
@@ -787,8 +793,7 @@ async def build_detail(session: AsyncSession, receipt_id: int) -> dict | None:
         "status_text": STATUS_TR.get(receipt.status, receipt.status.value),
         # Gün sonuna çevirme düğmesi yalnızca gider belgelerinde anlamlı.
         "kind": receipt.kind.value,
-        "editable": receipt.kind is ReceiptKind.expense and receipt.status
-        not in {ReceiptStatus.cancelled, ReceiptStatus.rejected},
+        "editable": receipt.status in {ReceiptStatus.approved, ReceiptStatus.pending_approval, ReceiptStatus.needs_information},
         "decidable": receipt.status == ReceiptStatus.pending_approval,
         "uploader": uploader.name if uploader else "—",
         "uploaded_text": _date_text(receipt.created_at),
@@ -799,7 +804,13 @@ async def build_detail(session: AsyncSession, receipt_id: int) -> dict | None:
         "image_url": f"/panel/fis/{receipt.id}/gorsel" if receipt.file_path else None,
         "approved_by": approver.name if approver else None,
         "supplier_linked": supplier.name if supplier else None,
+        "date_fallback": bool(expense and expense.document_date is None),
+        "effective_date": _date_text(expense.document_date or expense.created_at) if expense else None,
         "fields": {
+            "register_id": (income_record.register_id if income_record else None) or "",
+            "z_number": (income_record.z_number if income_record else None) or "",
+            "report_date": income_record.report_date.date().isoformat() if income_record and income_record.report_date else "",
+            "supplier_id": expense.supplier_id if expense else None,
             "supplier_name": (expense.supplier_name if expense else None) or "",
             "document_number": (expense.document_number if expense else None) or "",
             "document_date": (
@@ -831,6 +842,8 @@ async def build_detail(session: AsyncSession, receipt_id: int) -> dict | None:
             if isinstance(value, (int, float)) and value < LOW_CONFIDENCE
         ),
         "options": {
+            "suppliers": [{"value": row.id, "label": row.name} for row in await session.scalars(
+                select(Supplier).where(Supplier.merged_into_id.is_(None)).order_by(Supplier.name))],
             "categories": category_options,
             "payments": [
                 {"value": m.value, "label": rpt.PAYMENT_TR[m]} for m in PaymentMethod
@@ -866,6 +879,11 @@ async def build_detail(session: AsyncSession, receipt_id: int) -> dict | None:
 # Denetim kaydındaki teknik alan adları, formdaki etiketlere eşlenir. Geçmişi
 # okuyan kişi "category_id" değil "Kategori" görmeli.
 FIELD_TR: dict[str, str] = {
+    "supplier_id": "Kayıtlı tedarikçi",
+    "register_id": "Kasa kimliği",
+    "z_number": "Z numarası",
+    "report_date": "Rapor tarihi",
+    "status": "Belge durumu",
     "supplier_name": "Tedarikçi",
     "document_number": "Belge no",
     "document_date": "Belge tarihi",
@@ -880,7 +898,7 @@ FIELD_TR: dict[str, str] = {
 
 def _history_detail(entry: AuditLog, categories: dict[int, str]) -> str:
     """Alan düzeltmesini 'eski → yeni' biçiminde tek satıra indirger."""
-    if entry.action != "edit_fields" or not entry.new_value:
+    if entry.action not in {"edit_fields", "edit_income_identity"} or not entry.new_value:
         return ""
     old = entry.old_value or {}
 

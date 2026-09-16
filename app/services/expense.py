@@ -10,12 +10,13 @@ from datetime import datetime, timezone
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from pathlib import Path
 
-from sqlalchemy import select
+from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
-from app.core.enums import DocumentType, PaymentMethod, ReceiptStatus, Role
-from app.db.models import AuditLog, Category, ExpenseRecord, Personnel, Receipt
+from app.core.enums import DocumentType, PaymentMethod, ReceiptKind, ReceiptStatus, Role
+from app.db.models import AuditLog, Category, DailyIncome, ExpenseRecord, LineItem, Personnel, Receipt, Supplier
+from app.services.effective_dates import expense_date
 from app.services import duplicate, line_items, normalize
 from app.services import supplier as normalize_supplier
 from app.services import supplier_registry
@@ -194,13 +195,14 @@ async def apply_extraction(
     )
     session.add(expense)
 
+    await session.flush()
     # Ürün satırlarını tabloya al — fiyat geçmişi ve reçete maliyetinin kaynağı.
     await line_items.store(
         session,
         receipt_id=receipt.id,
         raw_extraction=d,
         supplier_id=resolution.supplier.id if resolution.supplier else None,
-        document_date=doc_datetime,
+        document_date=expense_date(expense),
         subtotal=subtotal,
         vat_total=vat,
         grand_total=grand,
@@ -325,7 +327,7 @@ def _parse_form_date(text: str | None) -> datetime | None:
     raise EditError(f"“{text}” bir tarih olarak okunamadı (gg.aa.yyyy bekleniyor).")
 
 
-async def apply_edits(
+async def correct_receipt(
     session: AsyncSession,
     receipt: Receipt,
     actor: Personnel,
@@ -338,9 +340,15 @@ async def apply_edits(
     Yalnızca **gerçekten değişen** alanlar audit'e yazılır — her kaydetmede
     tüm alanları loglamak, denetim kaydını okunmaz hale getirirdi.
     """
-    expense = await session.scalar(
-        select(ExpenseRecord).where(ExpenseRecord.receipt_id == receipt.id)
-    )
+    receipt = await session.scalar(select(Receipt).where(Receipt.id == receipt.id)
+        .with_for_update().execution_options(populate_existing=True))
+    if receipt.kind != ReceiptKind.expense or receipt.status in {
+        ReceiptStatus.rejected, ReceiptStatus.cancelled,
+    }:
+        raise EditError("Bu belge düzenlenemez.")
+    expense = await session.scalar(select(ExpenseRecord)
+        .where(ExpenseRecord.receipt_id == receipt.id).with_for_update()
+        .execution_options(populate_existing=True))
     if expense is None:
         raise EditError("Bu fişin gider kaydı yok; önce belgenin okunması gerekiyor.")
 
@@ -388,9 +396,56 @@ async def apply_edits(
                 raise EditError("Seçilen kategori bulunamadı.")
         track("category_id", category_id)
 
+    if "supplier_id" in changes:
+        try:
+            supplier_id = int(changes["supplier_id"])
+        except (ValueError, TypeError):
+            raise EditError("Kayıtlı bir tedarikçi seçin.") from None
+        supplier = await session.scalar(select(Supplier).where(Supplier.id == supplier_id)
+            .with_for_update().execution_options(populate_existing=True))
+        if supplier is None or supplier.merged_into_id is not None:
+            raise EditError("Seçilen tedarikçi bulunamadı veya birleştirilmiş.")
+        track("supplier_id", supplier.id)
+
     warnings: list[str] = []
     if not new:
         return {}, warnings
+
+    if expense.payment_method is None and receipt.status == ReceiptStatus.approved:
+        old["status"] = receipt.status.value
+        receipt.status = ReceiptStatus.needs_information
+        new["status"] = receipt.status.value
+        expense.approved_by_id = None
+        expense.approved_at = None
+        warnings.append("Ödeme şekli kaldırıldı; belge bilgi bekliyor ve yeniden onaylanmalı.")
+    elif expense.payment_method is not None and receipt.status == ReceiptStatus.needs_information:
+        old["status"] = receipt.status.value
+        receipt.status = ReceiptStatus.pending_approval
+        new["status"] = receipt.status.value
+
+    await session.flush()
+    await session.execute(update(LineItem).where(LineItem.receipt_id == receipt.id)
+        .values(document_date=expense_date(expense), supplier_id=expense.supplier_id))
+    if "supplier_id" in new:
+        supplier_ids = {int(value) for value in (old.get("supplier_id"), new["supplier_id"]) if value is not None}
+        for supplier in await session.scalars(select(Supplier).where(Supplier.id.in_(supplier_ids))):
+            supplier.transaction_count = await session.scalar(select(func.count()).select_from(ExpenseRecord)
+                .where(ExpenseRecord.supplier_id == supplier.id))
+    if any(field in new for field in MONEY_FIELDS):
+        items = list(await session.scalars(select(LineItem).where(LineItem.receipt_id == receipt.id)))
+        if items:
+            complete = all(item.amount is not None for item in items)
+            basis = line_items.detect_vat_basis(
+                sum((Decimal(item.amount) for item in items), Decimal(0)) if complete else Decimal(-1),
+                expense.subtotal, expense.vat_total, expense.grand_total,
+            )
+            total = sum((Decimal(item.amount) for item in items if item.amount is not None), Decimal(0))
+            matched = complete and any(value is not None and abs(total-Decimal(value)) <= Decimal("0.02")
+                                       for value in (expense.subtotal, expense.grand_total))
+            for item in items:
+                item.vat_included = basis.included if matched else None
+                item.vat_rate = basis.rate if matched else None
+            warnings.append("Belge toplamları değişti; ürün tutarları değiştirilmedi. Ürün satırlarını kontrol edin.")
 
     # Toplamlar tutmuyorsa **düzeltmiyoruz**: burada yazan kişi belgeye bakıyor,
     # onun girdiği sayı bizim aritmetiğimizden daha yetkili. Sadece söylüyoruz.
@@ -413,16 +468,35 @@ async def apply_edits(
         new=new,
         source=source,
     )
-    await session.commit()
     return new, warnings
+
+
+async def apply_edits(
+    session: AsyncSession, receipt: Receipt, actor: Personnel, changes: dict,
+    *, source: str = "panel",
+) -> tuple[dict, list[str]]:
+    """Atomic entry point shared by all receipt correction callers."""
+    try:
+        async with session.begin_nested():
+            result = await correct_receipt(session, receipt, actor, changes, source=source)
+        await session.commit()
+        return result
+    except Exception:
+        await session.rollback()
+        raise
 
 
 async def approve(
     session: AsyncSession, receipt: Receipt, manager: Personnel
 ) -> None:
+    receipt = await session.scalar(select(Receipt).where(Receipt.id == receipt.id)
+        .with_for_update().execution_options(populate_existing=True))
     expense = await session.scalar(
         select(ExpenseRecord).where(ExpenseRecord.receipt_id == receipt.id)
+        .with_for_update().execution_options(populate_existing=True)
     )
+    if expense is None or expense.payment_method is None:
+        raise EditError("Ödeme şekli seçilmeden onaylanamaz.")
     if expense:
         expense.approved_by_id = manager.id
         expense.approved_at = datetime.now(timezone.utc)
@@ -433,6 +507,9 @@ async def approve(
 
 async def reject(session: AsyncSession, receipt: Receipt, manager: Personnel) -> None:
     receipt.status = ReceiptStatus.rejected
+    if receipt.kind == ReceiptKind.income:
+        await session.execute(update(DailyIncome).where(DailyIncome.receipt_id == receipt.id)
+                              .values(approved_identity=None))
     await audit(session, actor_id=manager.id, action="reject", receipt_id=receipt.id)
     await session.commit()
 

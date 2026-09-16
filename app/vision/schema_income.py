@@ -40,6 +40,7 @@ INCOME_JSON_SCHEMA: dict = {
         # Raporun kapsadığı işletme günü — ISO (YYYY-MM-DD) isteniyor.
         "report_date": {"type": ["string", "null"]},
         "z_number": {"type": ["string", "null"]},
+        "register_id": {"type": ["string", "null"]},
         "currency": {"type": ["string", "null"]},
         # Para: HAM string (ör. "18.450,75"). Normalizasyonu sistem yapıyor.
         "gross_total_raw": {"type": ["string", "null"]},
@@ -126,6 +127,7 @@ other_raw. Basılı olmayanı null bırak.
 SAYISI", "TOPLAM FİŞ").
 - report_date mümkünse ISO (YYYY-MM-DD); emin değilsen ham hâliyle ver.
 - z_number = "Z NO", "Z RAPOR NO", "GÜN SONU NO".
+- register_id = kasanın sabit cihaz/seri numarası veya kasa kimliği; POS işlem/sicil numarasını kullanma. Belgede yoksa null; asla varsayılan kasa uydurma.
 - Her kritik alan için 0.0–1.0 arası güven puanı ver (field_confidence).
 - document_label = belgenin üzerindeki başlık, okuduğun gibi (ör. "YÖNETİCİ \
 FİŞİ"). Başlık yoksa null.

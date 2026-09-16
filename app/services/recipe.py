@@ -224,7 +224,7 @@ async def _vat_context(session: AsyncSession, product_id: int) -> tuple[bool | N
     row = await session.scalar(
         select(LineItem)
         .where(LineItem.product_id == product_id, *pricing.priced_filters())
-        .order_by(LineItem.document_date.desc(), LineItem.id.desc())
+        .order_by(pricing.line_date_sql().desc(), LineItem.id.desc())
         .limit(1)
     )
     if row is None:

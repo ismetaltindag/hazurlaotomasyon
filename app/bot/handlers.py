@@ -853,7 +853,11 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
             if person.role not in {Role.admin, Role.manager}:
                 await query.edit_message_text(ONLY_MANAGERS)
                 return
-            await svc.approve(session, receipt, person)
+            try:
+                await svc.approve(session, receipt, person)
+            except svc.EditError as exc:
+                await query.edit_message_text(str(exc))
+                return
             note = await _sync_sheets(session, receipt_id)
             await query.edit_message_text("✅ Gider onaylandı ve kesinleşti." + note)
             await _notify_uploader(context, session, receipt, "Fişiniz onaylandı. ✅")
@@ -945,7 +949,11 @@ async def _decide_merge(update: Update, suggestion_id: int, *, accept: bool) -> 
             return
 
         if accept:
-            target, source_name = await registry.accept_merge(session, suggestion, person)
+            try:
+                target, source_name = await registry.accept_merge(session, suggestion, person)
+            except ValueError as exc:
+                await query.edit_message_text(str(exc))
+                return
             text = f"🔗 Birleştirildi: “{source_name}” → “{target.name}”"
         else:
             await registry.reject_merge(session, suggestion, person)

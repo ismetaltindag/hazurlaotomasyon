@@ -88,7 +88,9 @@ async def test_comparison_categories_and_signed_variance(session):
     result = await build(session)
     assert result['period']['end_date'] == '2026-09-08'
     assert result['period']['comparison_end_date'] == '2026-08-08'
-    assert result['kpis']['revenue']['percentage_change'] == '50.0'
+    # Sparse Z coverage must not present a reliable growth percentage.
+    assert result['kpis']['revenue']['percentage_change'] is None
+    assert result['kpis']['revenue']['quality_status'] == 'partial'
     assert result['kpis']['expenses']['absolute_change'] == '10.00'
     assert {x['category']: x['share'] for x in result['expense_categories']} == {'Food': '75.00', 'Other': '25.00'}
     assert {x['category']: x['absolute_change'] for x in result['variance']} == {'Food': '50.00', 'Other': '-40.00'}

@@ -167,6 +167,7 @@ async def test_apply_extraction_normalizes_and_reconciles(session):
                 "readability": "good",
                 "report_date": "2026-08-29",
                 "z_number": "0137",
+                "register_id": "KASA-1",
                 # Ara toplam basılı değil: aritmetikle türetilmeli, tahminle değil
                 "gross_total_raw": "18.450,75",
                 "vat_total_raw": "1.677,34",
@@ -311,6 +312,8 @@ async def test_second_report_same_day_is_suspected_not_blocked(session):
                 "readability": "good",
                 "report_date": "2026-08-29",
                 "gross_total_raw": "3.000,00",
+                "register_id": "KASA-2",
+                "z_number": "0042",
                 "field_confidence": {
                     "report_date": 0.9, "gross_total": 0.9,
                     "vat_total": 0.9, "z_number": 0.9,
