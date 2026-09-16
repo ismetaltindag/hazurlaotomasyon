@@ -140,6 +140,40 @@ def check_consistency(income: DailyIncome) -> list[str]:
     return warnings
 
 
+LOW_CONFIDENCE = 0.70
+REQUIRED_INPUT_ORDER = ("report_date", "register_id", "z_number", "gross_total")
+
+
+def _low_confidence(receipt: Receipt, key: str) -> bool:
+    """Alan için güven skoru geldiyse eşiğin altını kullanıcıya sor."""
+    confidence = receipt.field_confidence or {}
+    score = confidence.get(key)
+    if score is None:
+        return False
+    try:
+        return float(score) < LOW_CONFIDENCE
+    except (TypeError, ValueError):
+        return True
+
+
+def missing_required_fields(receipt: Receipt, income: DailyIncome) -> list[str]:
+    """Z raporunda kullanıcıdan tamamlanması gereken kritik alanlar.
+
+    Yükleme tarihi ASLA report_date yerine kullanılmaz. Eksik/şüpheli tarih
+    bilinmiyor olarak kalır ve kullanıcıdan istenir.
+    """
+    fields: list[str] = []
+    if income.report_date is None or _low_confidence(receipt, "report_date"):
+        fields.append("report_date")
+    if not income.register_id:
+        fields.append("register_id")
+    if not income.z_number or _low_confidence(receipt, "z_number"):
+        fields.append("z_number")
+    if income.gross_total is None or _low_confidence(receipt, "gross_total"):
+        fields.append("gross_total")
+    return fields
+
+
 def is_daily_report(data: dict) -> bool:
     """Require explicit recognition; an X interim report is not a closed day."""
     label = str(data.get("document_label") or "").upper()
@@ -202,11 +236,13 @@ async def apply_extraction(
                 "İki yazarkasa varsa normal; yoksa mükerrer."
             )
 
-    # Okunamayan ciro ya da tarih onaya gitmemeli: yönetici neyi onayladığını
-    # bilemez. Gider tarafındaki `needs_information` durumunun karşılığı.
+    # Eksik veya düşük güvenli kritik alanlar onaya gitmez. Kullanıcının
+    # Telegram'da tamamlaması beklenir; yükleme tarihi report_date fallback'i
+    # olarak ASLA kullanılmaz.
+    missing = missing_required_fields(receipt, income)
     receipt.status = (
         ReceiptStatus.pending_approval
-        if (gross is not None and report_date is not None and is_z and income.register_id and income.z_number)
+        if (is_z and not missing)
         else ReceiptStatus.needs_information
     )
 
@@ -238,6 +274,100 @@ async def apply_extraction(
 # --------------------------------------------------------------------------- #
 class ReclassifyError(Exception):
     """Kullanıcıya olduğu gibi gösterilebilecek dönüştürme hatası."""
+
+
+async def complete_required_field(
+    session: AsyncSession,
+    receipt: Receipt,
+    actor: Personnel,
+    field_name: str,
+    raw_value: str,
+) -> tuple[DailyIncome, list[str]]:
+    """Telegram cevabıyla tek eksik Z alanını tamamlar; AI çağırmaz."""
+    if receipt.kind is not ReceiptKind.income:
+        raise ReclassifyError("Bu belge gün sonu raporu değil.")
+    if receipt.status is not ReceiptStatus.needs_information:
+        raise ReclassifyError("Bu belge şu anda bilgi beklemiyor.")
+    if actor.id != receipt.uploader_id and actor.role not in {Role.admin, Role.manager}:
+        raise ReclassifyError("Bu belgeyi tamamlama yetkiniz yok.")
+    if field_name not in REQUIRED_INPUT_ORDER:
+        raise ReclassifyError("Bilinmeyen alan.")
+
+    record = await session.scalar(
+        select(DailyIncome).where(DailyIncome.receipt_id == receipt.id)
+    )
+    if record is None:
+        raise ReclassifyError("Gün sonu kaydı bulunamadı.")
+
+    raw = dict(receipt.raw_extraction or {})
+    confidence = dict(receipt.field_confidence or {})
+    text = str(raw_value or "").strip()
+    old_value = None
+    new_value = None
+
+    if field_name == "report_date":
+        parsed = normalize.parse_date(text)
+        if parsed is None:
+            raise ReclassifyError("Tarihi okuyamadım. Örnek: 09.09.2026")
+        old_value = record.report_date.isoformat() if record.report_date else None
+        record.report_date = datetime.combine(parsed, time.min, tzinfo=timezone.utc)
+        raw["report_date"] = parsed.isoformat()
+        confidence["report_date"] = 1.0
+        new_value = parsed.isoformat()
+
+    elif field_name == "register_id":
+        value = identity_text(text, 64)
+        if value in {None, "-", "—", "YOK", "BILINMIYOR", "BİLİNMİYOR"}:
+            raise ReclassifyError("Kasa kimliğini yazın. Örnek: KASA-1")
+        old_value = record.register_id
+        record.register_id = value
+        raw["register_id"] = value
+        new_value = value
+
+    elif field_name == "z_number":
+        value = identity_text(text, 32)
+        if value in {None, "-", "—", "YOK", "BILINMIYOR", "BİLİNMİYOR"}:
+            raise ReclassifyError("Z numarasını yazın. Örnek: 0696")
+        old_value = record.z_number
+        record.z_number = value
+        raw["z_number"] = value
+        confidence["z_number"] = 1.0
+        new_value = value
+
+    else:  # gross_total
+        value = normalize.parse_money(text)
+        if value is None or not value.is_finite() or value < 0:
+            raise ReclassifyError("Ciroyu sayı olarak yazın. Örnek: 15000,00")
+        old_value = str(record.gross_total) if record.gross_total is not None else None
+        record.gross_total = value
+        raw["gross_total_raw"] = text
+        confidence["gross_total"] = 1.0
+        new_value = str(value)
+
+    receipt.raw_extraction = raw
+    receipt.field_confidence = confidence
+
+    remaining = missing_required_fields(receipt, record)
+    receipt.status = (
+        ReceiptStatus.pending_approval
+        if (is_daily_report(raw) and not remaining)
+        else ReceiptStatus.needs_information
+    )
+
+    await expense_svc.audit(
+        session,
+        actor_id=actor.id,
+        action="complete_income_field",
+        receipt_id=receipt.id,
+        old={field_name: old_value},
+        new={
+            field_name: new_value,
+            "remaining_fields": remaining,
+            "source": "telegram_user",
+        },
+    )
+    await session.commit()
+    return record, remaining
 
 
 async def reclassify_as_income(

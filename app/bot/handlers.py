@@ -249,6 +249,30 @@ async def _send_package(
 
 
 AWAITING_INCOME = "awaiting_income"
+AWAITING_INCOME_FIELD = "awaiting_income_field"
+
+INCOME_FIELD_PROMPTS = {
+    "report_date": (
+        "📅 Z raporunun tarihini okuyamadım veya bu alanda güvenim düşük.\n"
+        "Belgenin ÜZERİNDE yazan rapor tarihini yazın.\n"
+        "Örnek: 09.09.2026\n\n"
+        "Not: Fotoğrafın Telegram'a yüklendiği tarih kullanılmaz."
+    ),
+    "register_id": (
+        "🏧 Kasa kimliği okunamadı. Hangi yazarkasaya ait?\n"
+        "Örnek: KASA-1, KASA-2 veya cihazda kullandığınız kısa isim."
+    ),
+    "z_number": (
+        "🧾 Z numarasını okuyamadım veya bu alanda güvenim düşük.\n"
+        "Belgedeki Z No'yu yazın. Örnek: 0696"
+    ),
+    "gross_total": (
+        "💰 Günlük ciroyu güvenle okuyamadım.\n"
+        "Belgedeki KDV dahil GÜNLÜK toplamı yazın.\n"
+        "Örnek: 15000,00\n"
+        "Kümülatif/genel toplamı yazmayın."
+    ),
+}
 
 
 async def gunsonu(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -279,11 +303,13 @@ async def gunsonu(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 
 
 async def iptal(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    """Bekleyen gün sonu işaretini temizler."""
-    if context.user_data.pop(AWAITING_INCOME, None):
+    """Bekleyen gün sonu fotoğrafını veya eksik alan sorusunu temizler."""
+    waiting_photo = context.user_data.pop(AWAITING_INCOME, None)
+    waiting_field = context.user_data.pop(AWAITING_INCOME_FIELD, None)
+    if waiting_photo or waiting_field:
         await update.message.reply_text(
-            "Gün sonu beklemesi iptal edildi. Bundan sonraki fotoğraflar "
-            "gider belgesi olarak okunur."
+            "Bekleyen gün sonu işlemi iptal edildi. Bundan sonraki fotoğraflar "
+            "normal belge akışına döner."
         )
         return
     await update.message.reply_text("İptal edilecek bekleyen bir işlem yok.")
@@ -305,6 +331,13 @@ async def on_document_or_photo(
         return
 
     person_id = person.id
+
+    if context.user_data.get(AWAITING_INCOME_FIELD):
+        await msg.reply_text(
+            "Önce gün sonu raporu için sorduğum bilgiyi yazın "
+            "veya /iptal ile bu tamamlamayı iptal edin."
+        )
+        return
 
     # İşaret **burada** tüketiliyor: akışın ilerisinde bir hata olsa bile
     # bayrak asılı kalmasın, yoksa kullanıcının bir sonraki fişi sessizce
@@ -462,6 +495,95 @@ async def _download(msg) -> tuple[bytes, str]:
     return await net.download(msg)
 
 
+async def _prompt_income_missing_field(
+    msg, context: ContextTypes.DEFAULT_TYPE, receipt_id: int
+) -> None:
+    """Eksik Z alanlarını kullanıcıya birer birer sor; AI'yi tekrar çağırma."""
+    async with SessionLocal() as session:
+        receipt = await session.get(Receipt, receipt_id)
+        record = await session.scalar(
+            select(DailyIncome).where(DailyIncome.receipt_id == receipt_id)
+        )
+        if receipt is None or record is None:
+            context.user_data.pop(AWAITING_INCOME_FIELD, None)
+            await msg.reply_text("Gün sonu kaydı bulunamadı.")
+            return
+
+        if not income.is_daily_report(receipt.raw_extraction or {}):
+            context.user_data.pop(AWAITING_INCOME_FIELD, None)
+            await msg.reply_text(
+                "Belge geçerli bir gün sonu raporu olarak doğrulanamadı. "
+                "Daha net bir fotoğrafla /gunsonu tekrar deneyin."
+            )
+            return
+
+        missing = income.missing_required_fields(receipt, record)
+        if not missing:
+            context.user_data.pop(AWAITING_INCOME_FIELD, None)
+            draft = income.IncomeDraft(
+                income=record,
+                warnings=[
+                    *[str(w) for w in ((receipt.raw_extraction or {}).get("warnings") or [])],
+                    *income.check_consistency(record),
+                ],
+                is_z_report=True,
+                document_label=str(
+                    (receipt.raw_extraction or {}).get("document_label") or ""
+                ).strip() or None,
+            )
+            await msg.reply_text(
+                "✅ Eksik kritik bilgiler tamamlandı.\n\n"
+                + income.draft_text(draft)
+                + "\n\nOnaya göndermek için:",
+                reply_markup=keyboards.income_confirm_kb(receipt_id),
+            )
+            return
+
+        field_name = missing[0]
+        context.user_data[AWAITING_INCOME_FIELD] = {
+            "receipt_id": receipt_id,
+            "field": field_name,
+        }
+
+    await msg.reply_text(
+        INCOME_FIELD_PROMPTS[field_name]
+        + "\n\nVazgeçmek için /iptal yazın."
+    )
+
+
+async def on_income_missing_text(
+    update: Update, context: ContextTypes.DEFAULT_TYPE
+) -> None:
+    """Botun sorduğu eksik Z alanına verilen metin cevabını işle."""
+    state = context.user_data.get(AWAITING_INCOME_FIELD)
+    if not state:
+        return
+
+    msg = update.message
+    receipt_id = int(state["receipt_id"])
+    field_name = str(state["field"])
+
+    async with SessionLocal() as session:
+        person = await svc.get_active_personnel(session, update.effective_user.id)
+        receipt = await session.get(Receipt, receipt_id)
+        if person is None or receipt is None:
+            context.user_data.pop(AWAITING_INCOME_FIELD, None)
+            await msg.reply_text("Bekleyen kayıt bulunamadı.")
+            return
+
+        try:
+            await income.complete_required_field(
+                session, receipt, person, field_name, msg.text
+            )
+        except income.ReclassifyError as exc:
+            await msg.reply_text(
+                f"⚠️ {exc}\n\n{INCOME_FIELD_PROMPTS[field_name]}"
+            )
+            return
+
+    await _prompt_income_missing_field(msg, context, receipt_id)
+
+
 async def _handle_income_document(
     update: Update, context: ContextTypes.DEFAULT_TYPE, *, person_id: int
 ) -> None:
@@ -532,12 +654,11 @@ async def _handle_income_document(
         )
         return
 
-    # Ciro ya da tarih okunamadı: onay düğmesi vermiyoruz. Yönetici neyi
-    # onayladığını bilmeden onaylamamalı.
-    await msg.reply_text(
-        text + "\n\nKritik alanlar okunamadı; bu rapor onaya gönderilemez. "
-        "Daha net bir fotoğrafla /gunsonu tekrar deneyin."
-    )
+    # Eksik/düşük güvenli alanları tekrar AI'ye göndermek yerine kullanıcıya
+    # soruyoruz. Böylece maliyet artmaz ve upload tarihi gibi sahte fallback
+    # üretmeyiz.
+    await msg.reply_text(text)
+    await _prompt_income_missing_field(msg, context, receipt_id)
 
 
 async def _reclassify_to_income(update: Update, receipt_id: int) -> None:
@@ -1381,6 +1502,9 @@ def register(application) -> None:
     application.add_handler(CommandHandler("tablo", tablo))
     application.add_handler(CommandHandler("senkronize", senkronize))
     application.add_handler(CommandHandler("temizle", temizle))
+    application.add_handler(
+        MessageHandler(filters.TEXT & ~filters.COMMAND, on_income_missing_text)
+    )
     application.add_handler(
         MessageHandler(filters.PHOTO | filters.Document.ALL, on_document_or_photo)
     )
