@@ -398,8 +398,37 @@ async def on_document_or_photo(
         result = await _provider.extract(
             content=content, mime_type=mime_type, note=note
         )
-    except Exception:
+    except Exception as exc:
+        # Log the original provider error before best-effort failure persistence.
         logger.exception("Ekstraksiyon hatası")
+        try:
+            async with SessionLocal() as failure_session:
+                failed_receipt = await failure_session.get(Receipt, receipt.id)
+                if failed_receipt is not None:
+                    old_status = failed_receipt.status
+                    failed_receipt.status = ReceiptStatus.processing_failed
+                    await svc.audit(
+                        failure_session,
+                        actor_id=person_id,
+                        action="extraction_failed",
+                        receipt_id=failed_receipt.id,
+                        old={"status": old_status.value},
+                        new={
+                            "status": ReceiptStatus.processing_failed.value,
+                            "error_type": type(exc).__name__,
+                            "stage": "provider.extract",
+                        },
+                        source="telegram",
+                    )
+                    await failure_session.commit()
+        except Exception:
+            # A DB failure must not replace the original extraction diagnostic
+            # or prevent the existing user-facing error response.
+            logger.exception(
+                "Ekstraksiyon hata durumu kaydedilemedi (fiş %s); "
+                "asıl ekstraksiyon hatası yukarıda",
+                receipt.id,
+            )
         await msg.reply_text("Belge okunamadı, teknik bir hata oluştu. Tekrar deneyin.")
         return
 

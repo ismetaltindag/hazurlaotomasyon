@@ -89,28 +89,31 @@ EXTRACTION_JSON_SCHEMA: dict = {
         },
         "warnings": {"type": "array", "items": {"type": "string"}},
         "raw_text_summary": {"type": ["string", "null"]},
+        # Omit unreadable Z fields instead of adding nullable unions: the
+        # expense profile must stay below Anthropic's structured-output limit.
         "z_report_data": {
-            "anyOf": [
-                {"type": "object", "additionalProperties": False,
-                 "properties": {
-                     "document_label": {"type": ["string", "null"]},
-                     "report_date": {"type": ["string", "null"]},
-                     "z_number": {"type": ["string", "null"]},
-                     "register_id": {"type": ["string", "null"]},
-                     "gross_total_raw": {"type": ["string", "null"]},
-                     "vat_total_raw": {"type": ["string", "null"]},
-                     "subtotal_raw": {"type": ["string", "null"]},
-                     "ticket_count": {"type": ["integer", "null"]},
-                     "payment_breakdown": {"type": "object", "additionalProperties": False,
-                         "properties": {
-                             "cash_raw": {"type": ["string", "null"]},
-                             "card_raw": {"type": ["string", "null"]},
-                             "meal_card_raw": {"type": ["string", "null"]},
-                             "other_raw": {"type": ["string", "null"]},
-                         }},
-                 }},
-                {"type": "null"},
-            ]
+            "type": "object",
+            "additionalProperties": False,
+            "properties": {
+                "document_label": {"type": "string"},
+                "report_date": {"type": "string"},
+                "z_number": {"type": "string"},
+                "register_id": {"type": "string"},
+                "gross_total_raw": {"type": "string"},
+                "vat_total_raw": {"type": "string"},
+                "subtotal_raw": {"type": "string"},
+                "ticket_count": {"type": "integer"},
+                "payment_breakdown": {
+                    "type": "object",
+                    "additionalProperties": False,
+                    "properties": {
+                        "cash_raw": {"type": "string"},
+                        "card_raw": {"type": "string"},
+                        "meal_card_raw": {"type": "string"},
+                        "other_raw": {"type": "string"},
+                    },
+                },
+            },
         },
     },
     "required": [
@@ -122,7 +125,6 @@ EXTRACTION_JSON_SCHEMA: dict = {
         "grand_total_raw",
         "field_confidence",
         "warnings",
-        "z_report_data",
     ],
 }
 
@@ -147,7 +149,7 @@ Tedarikçi, alış tutarı ve ürün satırı çıkarma; bunlar gelir olabilir.
 - Belirsiz bir raporu gider olarak doldurma: unsupported ve açıklayıcı uyarı
 döndür. Normal bir alış fişini yalnızca Z NO/EKÜ bulunduğu için reddetme.
 
-For a confirmed Z report, include register_id from the fixed register/device serial printed on the report (null if absent, never invent one). Populate z_report_data with the daily report fields when safely readable; never use cumulative/lifetime totals as gross_total_raw, and return null when daily revenue or date is uncertain.
+For a confirmed Z report, optionally include z_report_data with safely readable daily report fields. Inside z_report_data (including payment_breakdown), omit unreadable or uncertain properties entirely; do not return null. Include register_id only when the fixed register/device serial is printed and readable; never invent one. Never use cumulative/lifetime totals as gross_total_raw. For a normal receipt or invoice, omit z_report_data entirely.
 
 Kurallar:
 - Para tutarlarını OKUDUĞUN HAM haliyle döndür (ör. "2.840,50 TL" -> "2.840,50"). \
@@ -161,7 +163,7 @@ aşağıdaki gün sonu kuralı).
 - Belge okunamıyorsa, bir gider belgesi değilse, birden fazla belge varsa ya da \
 bulanık/kadraj dışıysa: readability ve warnings alanlarında bunu açıkça belirt, \
 is_supported_document=false yap.
-- Bir alanı okuyamıyorsan null döndür; uydurma.
+- Bir gider alanını okuyamıyorsan null döndür; uydurma. z_report_data ve alt alanlarında ise okunamayan alanı hiç gönderme (null kullanma).
 - Fişteki ürün/malzeme satırlarını line_items dizisine çıkar: her satır için \
 name (ürün adı), quantity (miktar, ör. "3,00 kg" ya da "2 ST"), amount_raw \
 (satır tutarı, ham haliyle). Ürün satırı okunamıyorsa boş dizi döndür.
