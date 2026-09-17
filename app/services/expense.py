@@ -69,17 +69,25 @@ def stored_file(receipt: Receipt) -> tuple[bytes, str] | None:
 
 
 async def find_duplicate(
-    session: AsyncSession, file_sha: str, phash: str | None
+    session: AsyncSession, file_sha: str, phash: str | None, *, include_failed: bool = False
 ) -> Receipt | None:
-    """Birebir hash eşleşmesi + benzer pHash araması (PRD §14)."""
+    """Search only this company's session; visual matches are advisory.
+
+    Failed or cancelled uploads must not prevent a fresh submission.
+    """
+    excluded = [ReceiptStatus.cancelled, ReceiptStatus.rejected]
+    if not include_failed:
+        excluded += [ReceiptStatus.processing_failed, ReceiptStatus.quality_check_failed]
+    active = Receipt.status.not_in(excluded)
     exact = await session.scalar(
-        select(Receipt).where(Receipt.file_sha256 == file_sha)
+        select(Receipt).where(Receipt.file_sha256 == file_sha, active)
+        .order_by(Receipt.id.desc())
     )
     if exact:
         return exact
     if phash:
         candidates = await session.scalars(
-            select(Receipt).where(Receipt.perceptual_hash.is_not(None))
+            select(Receipt).where(Receipt.perceptual_hash.is_not(None), active)
         )
         for c in candidates:
             dist = duplicate.hamming_distance(phash, c.perceptual_hash)
