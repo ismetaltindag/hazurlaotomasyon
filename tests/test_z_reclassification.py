@@ -343,6 +343,58 @@ async def test_incomplete_cached_z_data_falls_back_to_vision(env, monkeypatch, z
     assert provider.extract.call_args.kwargs["profile"] is INCOME_PROFILE
 
 
+def count_schema_complexity(schema):
+    """Count complexity by visiting only explicit JSON Schema child positions."""
+    def walk(node):
+        if not isinstance(node, dict):
+            return 0, 0
+
+        unions = int("anyOf" in node or isinstance(node.get("type"), list))
+        optional = 0
+
+        properties = node.get("properties")
+        if isinstance(properties, dict):
+            required = set(node.get("required") or [])
+            optional += sum(name not in required for name in properties)
+            for child in properties.values():
+                child_unions, child_optional = walk(child)
+                unions += child_unions
+                optional += child_optional
+
+        items = node.get("items")
+        if isinstance(items, dict):
+            child_unions, child_optional = walk(items)
+            unions += child_unions
+            optional += child_optional
+        elif isinstance(items, list):
+            for child in items:
+                if isinstance(child, dict):
+                    child_unions, child_optional = walk(child)
+                    unions += child_unions
+                    optional += child_optional
+
+        for keyword in ("anyOf", "allOf"):
+            branches = node.get(keyword)
+            if isinstance(branches, list):
+                for child in branches:
+                    if isinstance(child, dict):
+                        child_unions, child_optional = walk(child)
+                        unions += child_unions
+                        optional += child_optional
+
+        return unions, optional
+
+    return walk(schema)
+
+
+def test_expense_profile_stays_within_anthropic_complexity_limits():
+    unions, optional = count_schema_complexity(EXPENSE_PROFILE.json_schema)
+    assert unions <= 16, f"Anthropic union limit exceeded: {unions}/16"
+    assert optional <= 24, (
+        f"Anthropic optional parameter limit exceeded: {optional}/24"
+    )
+
+
 def test_expense_profile_exposes_optional_z_report_data():
     schema = EXPENSE_PROFILE.json_schema
     assert "z_report_data" not in schema["required"]

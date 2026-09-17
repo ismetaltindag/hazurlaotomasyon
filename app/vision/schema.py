@@ -123,6 +123,7 @@ EXTRACTION_JSON_SCHEMA: dict = {
         "supplier_name",
         "document_date",
         "grand_total_raw",
+        "line_items",
         "field_confidence",
         "warnings",
     ],
