@@ -383,14 +383,19 @@ async def on_document_or_photo(
         dup = await svc.find_duplicate(
             session, duplicate.sha256(content), duplicate.perceptual_hash(content)
         )
-        if dup:
+        if dup and dup.file_sha256 == duplicate.sha256(content):
             await msg.reply_text(
-                "⚠️ Bu belgeye benzeyen daha önce yüklenmiş bir kayıt bulundu "
-                f"(#{dup.id}). Yönetici incelemesine bırakıldı."
+                f"Bu dosya {settings.business_name} işletmesinde zaten kayıtlı (#{dup.id}). "
+                "Yeni kayıt açılmadı. Yönetici panelinden mevcut belgeyi kontrol edebilir "
+                "veya iptal edebilirsiniz."
             )
-            # NOT: yine de kaydı oluşturup duplicate_suspected statüsüne alabilirsiniz.
             return
 
+        if dup:
+            await msg.reply_text(
+                f"{settings.business_name} içinde #{dup.id} belgesine görsel benzerlik var. "
+                "Aynı dosya olmadığı için yüklemeyi sürdürüyorum; onay öncesinde karşılaştırın."
+            )
         receipt = await svc.create_receipt(session, person, content, mime_type)
 
     # AI ekstraksiyonu (Sonnet 5 + Opus fallback)
@@ -403,8 +408,9 @@ async def on_document_or_photo(
         logger.exception("Ekstraksiyon hatası")
         try:
             async with SessionLocal() as failure_session:
-                failed_receipt = await failure_session.get(Receipt, receipt.id)
-                if failed_receipt is not None:
+                failed_receipt = await failure_session.scalar(select(Receipt).where(Receipt.id == receipt.id)
+                    .with_for_update())
+                if failed_receipt is not None and failed_receipt.status not in {ReceiptStatus.cancelled, ReceiptStatus.rejected}:
                     old_status = failed_receipt.status
                     failed_receipt.status = ReceiptStatus.processing_failed
                     await svc.audit(
@@ -431,6 +437,12 @@ async def on_document_or_photo(
             )
         await msg.reply_text("Belge okunamadı, teknik bir hata oluştu. Tekrar deneyin.")
         return
+
+    if dup:
+        result.data.setdefault("warnings", []).append(
+            f"{settings.business_name} içinde #{dup.id} belgesine görsel olarak benziyor; "
+            "aynı dosya değil. Onaylamadan önce karşılaştırın."
+        )
 
     # Gün sonu raporu: gider kaydı OLUŞTURULMUYOR. Kaydedilirse işletmenin o
     # günkü cirosu gider yazılır — `/gunsonu` demeyi unutmanın bedeli buydu.
@@ -475,8 +487,8 @@ async def _mark_unread(
     tek cevabı `raw_extraction` içindeki uyarılar.
     """
     async with SessionLocal() as session:
-        receipt = await session.get(Receipt, receipt_id)
-        if receipt is None:
+        receipt = await session.scalar(select(Receipt).where(Receipt.id == receipt_id).with_for_update())
+        if receipt is None or receipt.status in {ReceiptStatus.cancelled, ReceiptStatus.rejected}:
             return
         receipt.raw_extraction = result.data
         receipt.field_confidence = result.confidence
@@ -663,8 +675,20 @@ async def _handle_income_document(
             note=msg.caption,
             profile=INCOME_PROFILE,
         )
-    except Exception:
+    except Exception as exc:
         logger.exception("Gün sonu ekstraksiyonu başarısız")
+        try:
+            async with SessionLocal() as failed_session:
+                failed = await failed_session.scalar(select(Receipt).where(Receipt.id == receipt_id).with_for_update())
+                if failed is not None and failed.status not in {ReceiptStatus.cancelled, ReceiptStatus.rejected}:
+                    previous = failed.status.value
+                    failed.status = ReceiptStatus.processing_failed
+                    await svc.audit(failed_session, actor_id=person_id, action="extraction_failed",
+                        receipt_id=receipt_id, old={"status": previous},
+                        new={"status": "processing_failed", "error_type": type(exc).__name__, "stage": "income.extract"})
+                    await failed_session.commit()
+        except Exception:
+            logger.exception("Gün sonu hata durumu kaydedilemedi (belge %s)", receipt_id)
         await msg.reply_text(
             "Rapor okunamadı, teknik bir hata oluştu. Tekrar /gunsonu deneyin."
         )

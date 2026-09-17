@@ -20,6 +20,7 @@ from app.config import settings
 from app.core.enums import DEFAULT_CATEGORIES
 from app.vision.base import ExtractionProfile, ExtractionResult, VisionProvider
 from app.vision.schema import EXPENSE_PROFILE
+from app.vision.wire_schema import WIRE_INSTRUCTIONS, api_schema, application_data
 
 logger = logging.getLogger(__name__)
 
@@ -68,24 +69,31 @@ class ClaudeVisionProvider(VisionProvider):
         if parts:
             user_blocks.append({"type": "text", "text": "\n\n".join(parts)})
 
+        # Keep the stored extraction contract unchanged. Optional nested Z
+        # fields plus nullable expense strings otherwise explode the grammar.
+        compact = profile.name in {"expense", "income"}
+        schema = api_schema(profile.json_schema) if compact else profile.json_schema
+        prompt = profile.system_prompt + (WIRE_INSTRUCTIONS if compact else "")
         resp = await self.client.messages.create(
             model=model,
             max_tokens=2000,
             # `cache_control` bilerek yok: sistem promptu ~600 token, önbelleğin
             # alt sınırı 1024. İşaret duruyor ama hiçbir zaman devreye
             # girmiyordu — çalıştığı sanılan bir optimizasyon, olmayandan kötü.
-            system=[{"type": "text", "text": profile.system_prompt}],
+            system=[{"type": "text", "text": prompt}],
             # Ekstraksiyon derin muhakeme gerektirmez; hız için düşük efor.
             thinking={"type": "disabled"},
             output_config={
                 "effort": "low",
-                "format": {"type": "json_schema", "schema": profile.json_schema},
+                "format": {"type": "json_schema", "schema": schema},
             },
             messages=[{"role": "user", "content": user_blocks}],
         )
 
         payload = "".join(b.text for b in resp.content if b.type == "text")
         data = json.loads(payload)
+        if compact:
+            data = application_data(data, profile.json_schema)
         return ExtractionResult(
             data=data,
             model_used=model,

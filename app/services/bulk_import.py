@@ -299,7 +299,7 @@ async def _one(
         # Mükerrer kontrolü ilk adım: aynı fatura birden çok pakette olabiliyor
         # ve Claude'a ikinci kez göndermek boşa para.
         found = None if force else await expense_svc.find_duplicate(
-            session, duplicate.sha256(blob), duplicate.perceptual_hash(blob)
+            session, duplicate.sha256(blob), duplicate.perceptual_hash(blob), include_failed=True
         )
         if found is not None:
             # **Başarısız fiş yeniden denenir.** Hash eşleşmesi tek başına
