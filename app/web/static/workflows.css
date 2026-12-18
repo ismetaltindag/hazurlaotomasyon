@@ -1,0 +1,38 @@
+.workflow-toolbar { display:flex; flex-wrap:wrap; align-items:end; gap:12px; margin:12px 0; }
+.workflow-field { display:flex; flex-direction:column; gap:6px; font-size:13px; min-width:0; }
+.workflow-field input,.workflow-field select { max-width:100%; }
+.workflow-field input[type=file] { width:300px; }
+.workflow-field input[type=checkbox] { width:20px; height:20px; }
+.workflow-summary { font-size:16px; font-weight:600; margin:20px 0; }
+.closing-calendar { display:grid; grid-template-columns:repeat(7,minmax(0,1fr)); gap:6px; }
+.calendar-weekday { font-size:12px; text-align:center; padding:8px 0; }
+.calendar-day { display:flex; flex-direction:column; gap:6px; min-height:100px; text-align:left; border:1px solid var(--border); background:transparent; color:inherit; border-radius:8px; padding:10px; cursor:pointer; }
+.calendar-day span,.calendar-day small { font-size:12px; }
+.calendar-day[aria-pressed=true] { outline:2px solid currentColor; outline-offset:1px; }
+.calendar-day.is-ready strong::after { content:' ✓'; }
+.calendar-day.is-missing { border-style:dashed; }
+.calendar-day.is-future { opacity:.5; }
+.closing-detail,.closing-package { margin-top:24px; padding-top:16px; border-top:1px solid var(--border); }
+.closing-document { display:flex; align-items:start; gap:16px; margin:16px 0; }
+.closing-document img { width:90px; height:125px; object-fit:contain; background:white; }
+.closing-document p { margin:6px 0; }
+.workflow-form { display:flex; flex-wrap:wrap; gap:14px; align-items:end; padding:16px 0; }
+.workflow-form > p,.workflow-form > strong { flex-basis:100%; margin:0; }
+.workflow-form select { max-width:320px; }
+.recipe-gap { border-top:1px solid var(--border); padding:14px 0; }
+.recipe-gap summary { cursor:pointer; font-weight:600; line-height:1.5; }
+.calendar-legend { display:none; }
+@media(max-width:600px) {
+ #closing-workspace { padding:14px; }
+ .calendar-day { min-height:52px; padding:8px 2px; justify-content:center; align-items:center; }
+ .calendar-day span,.calendar-day small { display:none; }
+ .calendar-day strong { font-size:12px; white-space:nowrap; }
+ .calendar-day.is-review strong::after { content:' !'; }
+ .calendar-day.is-missing strong::after { content:' –'; }
+ .calendar-day.is-closed strong::after { content:' K'; }
+ .calendar-legend { display:block; font-size:12px; }
+ .closing-calendar { gap:3px; }
+ .workflow-form .workflow-field { width:100%; }
+ .workflow-form select { max-width:100%; }
+ .workflow-toolbar > .workflow-field { width:100%; }
+}

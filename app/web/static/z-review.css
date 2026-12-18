@@ -1,0 +1,14 @@
+.z-review-tabs { display:flex; flex-wrap:wrap; gap:8px; padding:12px 18px; border-bottom:1px solid var(--border,#ddd); }
+[data-tab-panel="expenses"] [data-card="inbox"].z-review-enabled:not([hidden]) { display:block; }
+.z-review-tabs [aria-pressed=true] { background:var(--accent,#225e47); color:#fff; }
+.z-review-pane { padding:16px 18px; }
+.z-review-pane[hidden], .z-review-tabs ~ [hidden] { display:none !important; }
+.z-review-summary { display:flex; align-items:center; justify-content:space-between; gap:16px; padding:14px 0; }
+.z-review-summary .primary-btn { flex-shrink:0; }
+.z-review-row { display:flex; align-items:center; justify-content:space-between; gap:16px; padding:14px 0; border-top:1px solid var(--border,#ddd); }
+.z-review-copy { min-width:0; overflow-wrap:anywhere; }
+.z-review-actions { display:flex; flex-wrap:wrap; gap:8px; flex-shrink:0; }
+.z-review-ready { color:var(--success,#236b49); font-size:13px; }
+.z-review-warning { color:var(--text,#72551c); font-size:13px; }
+.z-review-message { padding:12px; border:1px solid var(--border,#ddd); border-radius:8px; }
+@media(max-width:600px) { .z-review-summary,.z-review-row { align-items:stretch; flex-direction:column; } .z-review-actions { flex-shrink:1; } .z-review-tabs { padding:12px; } .z-review-pane { padding:12px; } }

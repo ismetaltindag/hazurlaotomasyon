@@ -1,0 +1,18 @@
+# Independent deployment. Does not modify HAZ/Pietra services or volumes.
+# docker compose -f deploy/platform.compose.yml up -d --build
+name: isletiyo-platform
+services:
+  platform:
+    build: ..
+    image: haz-expense-agent:latest
+    command: [uvicorn, app.platform.app:app, --host, 0.0.0.0, --port, "8010"]
+    env_file: platform.env
+    environment:
+      ISLETIYO_DATABASE_URL: sqlite+aiosqlite:////app/data/platform/control.db
+    ports:
+      - "127.0.0.1:8010:8010"
+    volumes:
+      - platform_data:/app/data/platform
+    restart: unless-stopped
+volumes:
+  platform_data:

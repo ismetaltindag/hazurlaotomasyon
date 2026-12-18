@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="tr">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>İşletiyo · Platform yönetimi</title>
+  <link rel="stylesheet" href="/platform/static/platform.css">
+  <link rel="stylesheet" href="/platform/static/business-detail.css">
+  <script src="/platform/static/platform.js" defer></script>
+  <script src="/platform/static/business-detail.js" defer></script>
+</head>
+<body>
+<section id="login" class="login" hidden>
+  <div class="login-story"><a class="wordmark" href="/platform">isletiyo<span>PLATFORM</span></a>
+    <div><p class="eyebrow">İŞİNİN BÜYÜK RESMİ</p><h1>Her işletme.<br>Tek merkez.</h1><p>İşletmelerini, aboneliklerini ve yeni başlangıçları buradan yönet.</p></div>
+    <small>İşletiyo · Platform yönetimi</small>
+  </div>
+  <div class="login-form"><form id="login-form"><p class="eyebrow">PLATFORM SAHİBİ</p><h2>Hoş geldin.</h2><p class="muted">Yönetim merkezine giriş yap.</p>
+    <label>E-posta<input name="email" type="email" autocomplete="username" required maxlength="254"></label>
+    <label>Şifre<input name="password" type="password" autocomplete="current-password" required maxlength="256"></label>
+    <p id="login-error" role="alert" class="error"></p><button class="primary" type="submit">Giriş yap <span aria-hidden="true">→</span></button>
+    <p class="hint">Bu giriş İşletiyo platform ekibi içindir. İşletme kullanıcıları kendilerine ait panelden giriş yapar.</p>
+  </form></div>
+</section>
+<div id="workspace" hidden>
+  <aside class="sidebar"><a class="wordmark" href="/platform">isletiyo<span>PLATFORM YÖNETİMİ</span></a>
+    <p class="nav-label">YÖNETİM MERKEZİ</p><nav aria-label="Platform menüsü">
+      <button data-view="overview" class="selected"><span aria-hidden="true">◫</span> Genel bakış</button>
+      <button data-view="businesses"><span aria-hidden="true">▦</span> İşletmeler <span id="nav-count" class="count">0</span></button>
+      <button data-view="plans"><span aria-hidden="true">◇</span> Paketler</button>
+      <button data-view="audit"><span aria-hidden="true">↺</span> İşlem geçmişi</button>
+    </nav>
+    <div class="sidebar-foot"><p>Büyüyen işlerin<br>ortak noktası.</p><small>İşletiyo yönetim merkezi</small></div>
+    <div class="profile"><span class="avatar" aria-hidden="true">İ</span><div><strong id="operator-name"></strong><small>Platform yöneticisi</small></div><button id="logout" aria-label="Çıkış yap" title="Çıkış yap">↗</button></div>
+  </aside>
+  <main><header class="topbar"><span>İşletiyo <span class="muted">/</span> <strong id="breadcrumb">Genel bakış</strong></span><span id="today" class="muted"></span></header>
+    <div id="notification" role="status" hidden></div>
+    <section id="view-overview" class="view">
+      <div class="page-heading"><div><p class="eyebrow">PLATFORMUN NABZI</p><h1>Her şey bir arada.</h1><p class="muted">İşletmelerinin durumunu gör, sıradaki adımı planla.</p></div><button class="primary" data-create>+ Yeni işletme</button></div>
+      <div id="metrics" class="metrics" aria-live="polite"></div>
+      <div class="overview-grid"><section class="card"><div class="section-heading"><div><p class="eyebrow">TAKİP ET</p><h2>İlgi bekleyenler</h2></div><span id="attention-count" class="pill"></span></div><div id="attention"></div></section>
+      <section class="welcome-card"><span class="eyebrow">BİR SONRAKİ ADIM</span><h2>Yeni bir işletmeye<br>yer aç.</h2><p>İşletmeyi oluştur, paketini belirle ve sahibini davet et.</p><button data-create class="light-button">İşletme oluştur <span aria-hidden="true">↗</span></button><small>Her işletme kendi çalışma alanında.</small></section></div>
+      <section class="card"><div class="section-heading"><div><p class="eyebrow">ÇALIŞMA ALANLARI</p><h2>Son eklenen işletmeler</h2></div><button class="text-button" data-go="businesses">Tümünü gör →</button></div><div id="recent"></div></section>
+    </section>
+    <section id="view-businesses" class="view" hidden><div class="page-heading"><div><p class="eyebrow">ÇALIŞMA ALANLARI</p><h1>İşletmeler</h1><p class="muted">Abonelikleri, bağlantıları ve işletme sahiplerini yönet.</p></div><button class="primary" data-create>+ Yeni işletme</button></div>
+      <section class="card"><div class="filters"><label class="search-label"><span class="sr-only">İşletme ara</span><input id="search" type="search" placeholder="İşletme adı, kodu veya e-posta ara…"></label><label><span class="sr-only">Durum filtresi</span><select id="status-filter"><option value="">Tüm durumlar</option><option value="active">Aktif</option><option value="trial">Deneme</option><option value="suspended">Askıda</option><option value="setup">Kurulum bekliyor</option><option value="expired">Süresi dolmuş</option></select></label><button id="refresh" class="secondary">Yenile</button></div><div id="business-list"></div></section>
+    </section>
+    <section id="view-plans" class="view" hidden><div class="page-heading"><div><p class="eyebrow">ABONELİK YÖNETİMİ</p><h1>Paketler</h1><p class="muted">Paket fiyatlarını, açık modülleri ve aktif kullanıcı sınırını yönet.</p></div></div><p class="notice">Paket kuralları bağlı işletmelerde uygulanır. İşletmeye özel ayarlar paketin yerine geçer. Ödeme durumu elle takip edilir; otomatik tahsilat yapılmaz.</p><div id="plan-list" class="plan-grid"></div></section>
+    <section id="view-audit" class="view" hidden><div class="page-heading"><div><p class="eyebrow">İZLENEBİLİR YÖNETİM</p><h1>İşlem geçmişi</h1><p class="muted">Platformdaki son 200 işlem.</p></div><button id="refresh-audit" class="secondary">Yenile</button></div><section class="card" id="audit-list"></section></section>
+    <footer>isletiyo <span>Platform yönetimi</span></footer>
+  </main>
+</div>
+<dialog id="business-dialog" aria-labelledby="business-title"><form id="business-form"><div class="section-heading"><div><p class="eyebrow">İŞLETME YÖNETİMİ</p><h2 id="business-title">Yeni işletme</h2></div><button type="button" data-close class="icon-button" aria-label="Kapat">×</button></div>
+  <input name="id" type="hidden"><input name="version" type="hidden">
+  <div class="form-grid"><label>İşletme adı<input name="name" required minlength="2" maxlength="128" placeholder="Örn. Urla Mutfak"></label><label>İşletme kodu<input name="slug" required pattern="[a-z][a-z0-9-]{1,46}[a-z0-9]" maxlength="48" placeholder="urla-mutfak"><small>Küçük harf, rakam ve tire. Sonradan değişmez.</small></label>
+  <label>İşletme sahibi<input name="owner_name" required minlength="2" maxlength="128"></label><label>İletişim e-postası<input name="owner_email" type="email" required maxlength="254"></label>
+  <label>Paket<select name="plan_code" required></select></label><label>Abonelik durumu<select name="status"><option value="trial">Deneme</option><option value="active">Aktif</option><option value="suspended">Askıda</option></select></label>
+  <label>Abonelik son günü (UTC)<input name="subscription_end" type="date" required></label><label>İşletme paneli adresi<input name="panel_url" type="url" placeholder="https://urla.isletiyo.com" maxlength="255"><small>Panelin kök adresi; /panel ekleme.</small></label></div>
+  <p id="business-state" class="notice"></p><p class="error" id="business-error" role="alert"></p>
+  <div class="dialog-actions"><button type="button" id="connection-button" class="secondary" hidden>Bağlantı anahtarı üret</button><button type="button" id="invite-button" class="secondary" hidden>Sahibini davet et</button><button type="submit" class="primary">Kaydet</button></div>
+</form></dialog>
+<dialog id="secret-dialog" aria-labelledby="secret-title"><div class="section-heading"><h2 id="secret-title"></h2><button data-close class="icon-button" aria-label="Kapat">×</button></div><p id="secret-note" class="muted"></p><label>Bağlantı / yapılandırma<textarea id="secret-value" readonly rows="6"></textarea></label><button id="copy-secret" class="primary">Kopyala</button></dialog>
+<dialog id="plan-dialog" aria-labelledby="plan-title"><form id="plan-form"><div class="section-heading"><h2 id="plan-title">Paketi düzenle</h2><button type="button" data-close class="icon-button" aria-label="Kapat">×</button></div><input name="code" type="hidden"><label>Paket adı<input name="name" required minlength="2" maxlength="80"></label><label>Açıklama<textarea name="description" maxlength="400" rows="3"></textarea></label><label>Aylık liste fiyatı (TL)<input name="price" type="number" min="0" max="1000000" step="0.01" required></label><p class="hint">Liste fiyatı tahsil edilmiş gelir değildir.</p><p id="plan-error" class="error" role="alert"></p><button class="primary" type="submit">Kaydet</button></form></dialog>
+</body></html>
