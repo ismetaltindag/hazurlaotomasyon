@@ -404,6 +404,11 @@ async def _one(
         )
         if expense.supplier_name:
             detail = f"{expense.supplier_name[:34]} · {detail}"
+        # Dosyası farklı ama okunan belge kimliği aynı: eklendi, fakat
+        # onaylanmadan önce görülsün diye satırda işaretleniyor.
+        doc_dup = (receipt.raw_extraction or {}).get("duplicate_of")
+        if doc_dup:
+            detail += f" · ⚠️ #{doc_dup['receipt_id']} ile mükerrer olabilir"
 
     return EntryResult(
         name=name,

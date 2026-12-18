@@ -6,6 +6,7 @@ verilir (dependency injection kolaylığı + test).
 from __future__ import annotations
 
 import os
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from pathlib import Path
@@ -94,6 +95,123 @@ async def find_duplicate(
             if dist is not None and dist <= 8:
                 return c
     return None
+
+
+@dataclass
+class DocumentDuplicate:
+    """Okunan alanlara göre aynı belgenin daha önce kaydedildiği şüphesi.
+
+    `reason`:
+      - "document_number": aynı tedarikçi + aynı belge no — neredeyse kesin.
+      - "day_total": aynı tedarikçi + aynı gün + aynı genel toplam — güçlü
+        şüphe ama karar değil: aynı gün aynı tutarda iki gerçek fatura olabiliyor
+        (gerçek veride META faturalarından bazıları gerçekten ayrıydı).
+    """
+
+    receipt_id: int
+    reason: str
+    supplier_name: str | None
+    document_date: datetime | None
+    grand_total: Decimal | None
+    approved: bool
+
+    def as_dict(self) -> dict:
+        return {
+            "receipt_id": self.receipt_id,
+            "reason": self.reason,
+            "supplier_name": self.supplier_name,
+            "document_date": self.document_date.date().isoformat() if self.document_date else None,
+            "grand_total": str(self.grand_total) if self.grand_total is not None else None,
+            "approved": self.approved,
+        }
+
+
+async def find_document_duplicate(
+    session: AsyncSession, expense: ExpenseRecord
+) -> DocumentDuplicate | None:
+    """Aynı belgenin başka bir fişte kayıtlı olup olmadığına bakar.
+
+    Dosya hash'i değil **okunan alanlar** karşılaştırılır; aynı fişin yeniden
+    çekilmiş fotoğrafı da yakalanır. Tedarikçi bilinmiyorsa (kimlik yok)
+    karşılaştırma yapılmaz: "adı okunamayan iki fiş aynı tutarda" bir kanıt
+    değil. İptal/reddedilmiş fişler karar verilmiş kayıtlardır, sayılmaz.
+    Belge no eşleşmesi, gün+tutar eşleşmesinden önce gelir.
+    """
+    supplier_filter = None
+    if expense.supplier_id is not None:
+        supplier_filter = ExpenseRecord.supplier_id == expense.supplier_id
+    elif expense.tax_number:
+        supplier_filter = ExpenseRecord.tax_number == expense.tax_number
+    if supplier_filter is None:
+        return None
+
+    rows = (
+        await session.execute(
+            select(ExpenseRecord, Receipt.status)
+            .join(Receipt, Receipt.id == ExpenseRecord.receipt_id)
+            .where(
+                supplier_filter,
+                ExpenseRecord.receipt_id != expense.receipt_id,
+                Receipt.kind == ReceiptKind.expense,
+                Receipt.status.not_in([ReceiptStatus.cancelled, ReceiptStatus.rejected]),
+            )
+            .order_by(ExpenseRecord.receipt_id)
+        )
+    ).all()
+    if not rows:
+        return None
+
+    def found(other: ExpenseRecord, status: ReceiptStatus, reason: str) -> DocumentDuplicate:
+        return DocumentDuplicate(
+            receipt_id=other.receipt_id,
+            reason=reason,
+            supplier_name=other.supplier_name,
+            document_date=other.document_date,
+            grand_total=Decimal(str(other.grand_total)) if other.grand_total is not None else None,
+            approved=status == ReceiptStatus.approved,
+        )
+
+    number = duplicate.normalize_document_number(expense.document_number)
+    if number:
+        for other, status in rows:
+            if duplicate.normalize_document_number(other.document_number) == number:
+                return found(other, status, "document_number")
+
+    key = duplicate.day_total_key(expense.supplier_id, expense.document_date, expense.grand_total)
+    if key[1] is not None and key[2] is not None:
+        for other, status in rows:
+            other_number = duplicate.normalize_document_number(other.document_number)
+            if number and other_number and other_number != number:
+                # İkisinin de numarası okunmuş ve farklı: ayrı belgeler.
+                continue
+            other_key = duplicate.day_total_key(
+                expense.supplier_id, other.document_date, other.grand_total
+            )
+            if other_key[1:] == key[1:]:
+                return found(other, status, "day_total")
+    return None
+
+
+def duplicate_notice(raw_extraction: dict | None) -> str:
+    """Fişin okuma kaydındaki mükerrer şüphesini Telegram metnine çevirir."""
+    info = (raw_extraction or {}).get("duplicate_of")
+    if not info:
+        return ""
+    parts = [info.get("supplier_name") or "?"]
+    if info.get("document_date"):
+        parts.append(datetime.fromisoformat(info["document_date"]).strftime("%d.%m.%Y"))
+    if info.get("grand_total"):
+        parts.append(_tr_money(Decimal(info["grand_total"])))
+    where = " · ".join(parts)
+    state = "onaylanmış" if info.get("approved") else "kayıtlı"
+    if info.get("reason") == "document_number":
+        head = f"⚠️ MÜKERRER: Bu belge numarası #{info['receipt_id']} olarak zaten {state}"
+    else:
+        head = (
+            f"⚠️ Mükerrer olabilir: #{info['receipt_id']} ile aynı tedarikçi, "
+            f"aynı gün ve aynı tutar ({state})"
+        )
+    return f"\n\n{head}\n({where})"
 
 
 async def audit(
@@ -224,6 +342,22 @@ async def apply_extraction(
     receipt.status = (
         ReceiptStatus.pending_approval if payment else ReceiptStatus.needs_information
     )
+
+    # Belge kimliğine göre mükerrer şüphesi. Kayıt engellenmez — karar
+    # personelin/yöneticinin — ama okuma kaydına yazılır: Telegram özeti,
+    # yönetici bildirimi ve panel aynı bilgiyi buradan okur. Yeni dict
+    # atanıyor; JSON kolonundaki yerinde değişiklik ORM'e görünmezdi.
+    doc_dup = await find_document_duplicate(session, expense)
+    if doc_dup is not None:
+        receipt.raw_extraction = {**d, "duplicate_of": doc_dup.as_dict()}
+        await audit(
+            session,
+            actor_id=receipt.uploader_id,
+            action="duplicate_suspected",
+            receipt_id=receipt.id,
+            new=doc_dup.as_dict(),
+        )
+
     await audit(
         session,
         actor_id=receipt.uploader_id,
@@ -516,6 +650,16 @@ async def approve(
     )
     if expense is None or expense.payment_method is None:
         raise EditError("Ödeme şekli seçilmeden onaylanamaz.")
+    # Aynı tedarikçinin aynı numaralı belgesi zaten ONAYLIYSA ikinci kopya
+    # onaylanamaz: bu bir şüphe değil, aynı faturayı iki kez gidere yazmak.
+    # Kontrol onay anında tekrar yapılır; okuma anındaki sonuç eskimiş olabilir
+    # (diğer kopya o sırada henüz onaylanmamıştı).
+    doc_dup = await find_document_duplicate(session, expense)
+    if doc_dup is not None and doc_dup.reason == "document_number" and doc_dup.approved:
+        raise EditError(
+            f"Bu belge #{doc_dup.receipt_id} olarak zaten onaylanmış (aynı tedarikçi, "
+            "aynı belge numarası). Mükerrer kopya onaylanamaz; reddedin."
+        )
     if expense:
         expense.approved_by_id = manager.id
         expense.approved_at = datetime.now(timezone.utc)

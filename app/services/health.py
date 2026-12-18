@@ -10,10 +10,9 @@ mükerrer fiş harcama toplamını **%35** şişiriyor. Bunları görmeyen bir
 kullanıcı grafiklere olduğundan fazla güvenir.
 
 Mükerrer tespiti burada **şüphe**, karar değil: `supplier_id + belge tarihi +
-genel toplam`. Asıl semantik mükerrer kontrolü (belge no da devreye girecek)
-ayrı bir adım; bu modül o adım gelene kadar hasarı ölçmeye yarıyor ve
-`scripts/price_pool_audit.py` ile aynı tanımı paylaşıyor — iki yerde iki farklı
-"mükerrer" tanımı olmasın.
+genel toplam` (`duplicate.day_total_key`). Yeni gelen fişin kontrolü
+(`expense.find_document_duplicate`) aynı anahtarı kullanır, üstüne belge
+numarasına da bakar; iki yerde iki farklı "mükerrer" tanımı olmasın.
 """
 from __future__ import annotations
 
@@ -25,7 +24,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.enums import ReceiptStatus
 from app.db.models import ExpenseRecord, LineItem, Product, Receipt
-from app.services import pricing
+from app.services import duplicate, pricing
 
 
 @dataclass
@@ -103,11 +102,9 @@ async def duplicate_groups(session: AsyncSession) -> list[DuplicateGroup]:
     buckets: dict[tuple, list[int]] = {}
     meta: dict[tuple, tuple[int | None, str | None, Decimal | None]] = {}
     for receipt_id, supplier_id, doc_date, grand_total in rows:
-        day = doc_date.date().isoformat() if doc_date else None
-        total = Decimal(str(grand_total)) if grand_total is not None else None
-        key = (supplier_id, day, total)
+        key = duplicate.day_total_key(supplier_id, doc_date, grand_total)
         buckets.setdefault(key, []).append(receipt_id)
-        meta[key] = (supplier_id, day, total)
+        meta[key] = key
 
     return [
         DuplicateGroup(

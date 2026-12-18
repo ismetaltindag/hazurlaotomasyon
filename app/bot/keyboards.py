@@ -4,20 +4,28 @@ from __future__ import annotations
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup
 
 
-def payment_method_kb(receipt_id: int) -> InlineKeyboardMarkup:
-    r = receipt_id
-    return InlineKeyboardMarkup(
-        [
-            [
-                InlineKeyboardButton("Nakit", callback_data=f"pay:{r}:cash"),
-                InlineKeyboardButton("Kart", callback_data=f"pay:{r}:business_card"),
-            ],
-            [
-                InlineKeyboardButton("Banka", callback_data=f"pay:{r}:bank_transfer"),
-                InlineKeyboardButton("Veresiye", callback_data=f"pay:{r}:credit"),
-            ],
-        ]
+def duplicate_cancel_button(receipt_id: int) -> InlineKeyboardButton:
+    """Mükerrer şüphesinde ilk satıra konan iptal — mevcut `cancel` akışı."""
+    return InlineKeyboardButton(
+        "🗑 Aynı fiş, kaydetme", callback_data=f"cancel:{receipt_id}"
     )
+
+
+def payment_method_kb(receipt_id: int, *, duplicate: bool = False) -> InlineKeyboardMarkup:
+    r = receipt_id
+    rows = [
+        [
+            InlineKeyboardButton("Nakit", callback_data=f"pay:{r}:cash"),
+            InlineKeyboardButton("Kart", callback_data=f"pay:{r}:business_card"),
+        ],
+        [
+            InlineKeyboardButton("Banka", callback_data=f"pay:{r}:bank_transfer"),
+            InlineKeyboardButton("Veresiye", callback_data=f"pay:{r}:credit"),
+        ],
+    ]
+    if duplicate:
+        rows.insert(0, [duplicate_cancel_button(r)])
+    return InlineKeyboardMarkup(rows)
 
 
 def as_income_button(receipt_id: int) -> InlineKeyboardButton:
@@ -37,8 +45,16 @@ def z_report_offer_kb(receipt_id: int) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup([[as_income_button(receipt_id)]])
 
 
-def staff_confirm_kb(receipt_id: int) -> InlineKeyboardMarkup:
+def staff_confirm_kb(receipt_id: int, *, duplicate: bool = False) -> InlineKeyboardMarkup:
     r = receipt_id
+    if duplicate:
+        return InlineKeyboardMarkup(
+            [
+                [duplicate_cancel_button(r)],
+                [InlineKeyboardButton("➡️ Farklı fiş, yine de gönder", callback_data=f"submit:{r}")],
+                [as_income_button(r)],
+            ]
+        )
     return InlineKeyboardMarkup(
         [
             [

@@ -464,17 +464,22 @@ async def on_document_or_photo(
         expense = await svc.apply_extraction(session, receipt, result)
         text = svc.summary_text(expense, result.confidence)
         text += svc.line_items_text(result.data)
+        dup_text = svc.duplicate_notice(receipt.raw_extraction)
         status = receipt.status
 
+    # Mükerrer şüphesi varsa uyarı en sonda, butonların hemen üstünde durur ve
+    # klavyenin ilk satırı "aynı fiş, iptal et" olur: personelin en kolay
+    # yapacağı şey doğru olan şey olsun.
+    duplicate_suspected = bool(dup_text)
     if status == ReceiptStatus.needs_information:
         await msg.reply_text(
-            text + "\n\nÖdeme şeklini seçin:",
-            reply_markup=keyboards.payment_method_kb(receipt.id),
+            text + dup_text + "\n\nÖdeme şeklini seçin:",
+            reply_markup=keyboards.payment_method_kb(receipt.id, duplicate=duplicate_suspected),
         )
     else:
         await msg.reply_text(
-            text + "\n\nGöndermek için onaylayın:",
-            reply_markup=keyboards.staff_confirm_kb(receipt.id),
+            text + dup_text + "\n\nGöndermek için onaylayın:",
+            reply_markup=keyboards.staff_confirm_kb(receipt.id, duplicate=duplicate_suspected),
         )
 
 
@@ -1166,7 +1171,8 @@ async def _notify_managers(context, session, receipt, managers) -> None:
     merge_text, suggestion_id = await _merge_question(session, receipt.id)
     text = (
         "🧾 Yeni gider kaydı\n\n"
-        f"Personel: {uploader.name}\n" + svc.summary_text(expense) + merge_text
+        f"Personel: {uploader.name}\n" + svc.summary_text(expense)
+        + svc.duplicate_notice(receipt.raw_extraction) + merge_text
     )
     for m in managers:
         try:
