@@ -50,6 +50,10 @@ from app.web import api, auth
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/panel", tags=["panel"])
+from app.web.closing import router as closing_router
+from app.web.recipe_workflow import router as recipe_workflow_router
+router.include_router(closing_router)
+router.include_router(recipe_workflow_router)
 from app.web.statements import router as statement_router
 router.include_router(statement_router)
 from app.web.finance_report import router as finance_router
@@ -167,6 +171,7 @@ async def panel_page(request: Request, session: AsyncSession = Depends(get_sessi
             # İki işletme ayrı kurulum olarak çalışıyor (ortak DB yok); iki
             # sekme açıkken hangisine bakıldığını söyleyen tek şey bu.
             "BUSINESS": _escape(settings.business_name),
+            "PLATFORM_ENABLED": "true" if settings.platform_control_url else "false",
         },
         csp=CSP_PANEL,
     )
@@ -232,6 +237,8 @@ async def telegram_callback(
         role=person.role,
     )
     response = RedirectResponse("/panel", status_code=303)
+    await svc.audit(session, actor_id=person.id, action="panel_login", new={"method":"telegram"}, source="panel")
+    await session.commit()
     auth.attach_session(response, user)
     logger.info("Panel girişi: %s (%s)", person.name, person.role.value)
     return response
@@ -268,6 +275,8 @@ async def dev_login(
         role=person.role,
     )
     response = JSONResponse({"ok": True})
+    await svc.audit(session, actor_id=person.id, action="panel_login", new={"method":"development"}, source="panel")
+    await session.commit()
     auth.attach_session(response, user)
     logger.warning("Panel'e GELİŞTİRME ŞİFRESİYLE giriş yapıldı: %s", person.name)
     return response
@@ -949,13 +958,16 @@ async def download_archive(
 @router.get("/api/gelirler")
 async def incomes(
     period: str = "this_month",
+    month: str | None = None,
     session: AsyncSession = Depends(get_session),
     user: auth.PanelUser = Depends(auth.require_api_user),
 ) -> JSONResponse:
     _check_period(period)
-    return JSONResponse(
-        await api.build_incomes(session, period), headers={"Cache-Control": "no-store"}
-    )
+    try:
+        payload = await api.build_incomes(session, period, month=month)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return JSONResponse(payload, headers={"Cache-Control": "no-store"})
 
 
 # --------------------------------------------------------------------------- #
@@ -1087,6 +1099,35 @@ async def edit_receipt(
         },
         headers={"Cache-Control": "no-store"},
     )
+
+
+@router.post("/api/fis/{receipt_id}/iptal")
+async def cancel_receipt(
+    receipt_id: int, request: Request,
+    session: AsyncSession = Depends(get_session),
+    user: auth.PanelUser = Depends(auth.require_api_user),
+) -> JSONResponse:
+    from app.services import document_control
+
+    person = await _acting_personnel(session, user)
+    if await session.get(Receipt, receipt_id) is None:
+        raise HTTPException(status_code=404, detail="Belge bulunamadı.")
+    try:
+        body = await request.json()
+        if not isinstance(body, dict):
+            raise ValueError
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Geçersiz istek gövdesi.") from None
+    try:
+        await document_control.cancel(session, receipt_id, person, reason=body.get("reason"))
+    except svc.EditError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from None
+    note = await _sync_sheets(session, receipt_id)
+    return JSONResponse({"ok": True, "note": note,
+        "detail": await api.build_detail(session, receipt_id)},
+        headers={"Cache-Control": "no-store"})
 
 
 @router.post("/api/fis/{receipt_id}/gun-sonu")
@@ -1434,3 +1475,122 @@ def _escape(text: str) -> str:
         .replace(">", "&gt;")
         .replace('"', "&quot;")
     )
+
+
+# Product introduction uses the same panel authentication and audit services.
+from pydantic import BaseModel, ConfigDict, Field
+from fastapi import Query
+from app.services import product as product_service
+
+
+class ProductAliasInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    line_item_id: int = Field(gt=0)
+    product_id: int = Field(gt=0)
+    include_history: bool = False
+
+
+class LineProductInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    product_id: int = Field(gt=0)
+    remember_alias: bool = False
+    include_history: bool = False
+    quantity_raw: str | None = Field(default=None, min_length=1, max_length=64)
+
+
+class NewProductInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    line_item_id: int = Field(gt=0)
+    name: str = Field(min_length=1, max_length=256)
+    base_unit: str = Field(min_length=1, max_length=8)
+    category_id: int | None = Field(default=None, gt=0)
+    note: str | None = Field(default=None, max_length=255)
+    include_history: bool = False
+    quantity_raw: str | None = Field(default=None, min_length=1, max_length=64)
+
+
+async def _product_manager(session, user):
+    person = await auth.require_personnel(session, user)
+    if person.role not in {Role.admin, Role.manager}:
+        raise HTTPException(status_code=403, detail="Bu işlem için yönetici yetkisi gerekiyor.")
+    return person
+
+
+@router.get("/api/management/today")
+async def management_today(session: AsyncSession = Depends(get_session),
+                           user: auth.PanelUser = Depends(auth.require_api_user)):
+    await _product_manager(session, user)
+    return JSONResponse(await api.build_control_dashboard(session), headers={"Cache-Control": "no-store"})
+
+
+@router.get("/api/urunler/tanitilmamis")
+async def unmapped_products(offset: int = Query(0, ge=0), limit: int = Query(25, ge=1, le=100),
+                           session: AsyncSession = Depends(get_session),
+                           user: auth.PanelUser = Depends(auth.require_api_user)):
+    await _product_manager(session, user)
+    return JSONResponse(await product_service.unmapped(session, offset=offset, limit=limit),
+                        headers={"Cache-Control": "no-store"})
+
+
+@router.get("/api/urunler/secenekler")
+async def product_choices(q: str = Query("", max_length=120),
+                          session: AsyncSession = Depends(get_session),
+                          user: auth.PanelUser = Depends(auth.require_api_user)):
+    await _product_manager(session, user)
+    from app.services.units import BASE_UNITS
+    return JSONResponse({"products": await product_service.choices(session, query=q),
+        "categories": await api._category_options(session), "units": list(BASE_UNITS)},
+        headers={"Cache-Control": "no-store"})
+
+
+async def _map_product_response(session, person, **values):
+    try:
+        result = await product_service.map_line_item(session, actor=person, **values)
+    except product_service.ProductMappingError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    return JSONResponse({"ok": True, **result}, headers={"Cache-Control": "no-store"})
+
+
+@router.post("/api/urunler/alias")
+async def assign_product_alias(body: ProductAliasInput,
+                               session: AsyncSession = Depends(get_session),
+                               user: auth.PanelUser = Depends(auth.require_api_user)):
+    person = await _product_manager(session, user)
+    return await _map_product_response(session, person, **body.model_dump(), remember_alias=True)
+
+
+@router.post("/api/urunler/satirdan")
+async def create_product_from_line(body: NewProductInput,
+                                   session: AsyncSession = Depends(get_session),
+                                   user: auth.PanelUser = Depends(auth.require_api_user)):
+    person = await _product_manager(session, user)
+    return await _map_product_response(session, person, line_item_id=body.line_item_id,
+        include_history=body.include_history, remember_alias=True, quantity_raw=body.quantity_raw,
+        create=body.model_dump(exclude={"line_item_id", "include_history", "quantity_raw"}))
+
+
+@router.patch("/api/satirlar/{line_item_id}/urun")
+async def change_line_product(line_item_id: int, body: LineProductInput,
+                              session: AsyncSession = Depends(get_session),
+                              user: auth.PanelUser = Depends(auth.require_api_user)):
+    person = await _product_manager(session, user)
+    return await _map_product_response(session, person, line_item_id=line_item_id, **body.model_dump())
+
+
+class SupplierEditInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    name: str = Field(min_length=1, max_length=256)
+    tax_number: str | None = Field(default=None, max_length=32)
+
+
+@router.patch("/api/tedarikciler/{supplier_id}")
+async def edit_supplier(supplier_id: int, body: SupplierEditInput,
+                        session: AsyncSession = Depends(get_session),
+                        user: auth.PanelUser = Depends(auth.require_api_user)):
+    person = await _product_manager(session, user)
+    try:
+        supplier = await registry.edit_supplier(session, supplier_id=supplier_id, actor=person,
+                                                **body.model_dump())
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    return JSONResponse({"ok": True, "supplier_id": supplier.id, "name": supplier.name})

@@ -22,6 +22,7 @@ from app.core import preflight
 from app.db.init import readiness, seed, upgrade_schema
 from app.services import reminder
 from app.web.routes import router as panel_router
+from app.platform.tenant import TenantControl, TenantGate, onboarding_router
 
 logging.basicConfig(level=settings.log_level)
 # httpx her polling isteğini INFO'da basıyor (saniyede bir satır, token'lı URL
@@ -30,6 +31,12 @@ logging.getLogger("httpx").setLevel(logging.WARNING)
 logger = logging.getLogger(__name__)
 
 application = build_application()
+tenant_control = TenantControl(settings)
+from app.platform.runtime import configure as configure_platform
+configure_platform(tenant_control)
+if tenant_control.enabled:
+    from telegram.ext import TypeHandler
+    application.add_handler(TypeHandler(Update, tenant_control.guard_update), group=-100)
 
 
 @asynccontextmanager
@@ -60,12 +67,19 @@ async def lifespan(app: FastAPI):
 
     # Gün sonu hatırlatması — yeni bağımlılık yok, tek bir asyncio görevi.
     reminder_task = asyncio.create_task(reminder.run(application.bot))
+    platform_task = asyncio.create_task(tenant_control.heartbeat_loop()) if tenant_control.enabled else None
 
     # PANEL_DEV_PASSWORD / TELEGRAM_BOT_USERNAME uyarıları artık preflight'ta:
     # lokalde uyarı, prod'da açılışı durduran hata.
 
     yield
 
+    if platform_task:
+        platform_task.cancel()
+        try:
+            await platform_task
+        except asyncio.CancelledError:
+            pass
     reminder_task.cancel()
     try:
         await reminder_task
@@ -79,6 +93,11 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(title=f"{settings.business_name} Expense Agent", lifespan=lifespan)
+if tenant_control.enabled:
+    app.add_middleware(TenantGate, control=tenant_control)
+    app.include_router(onboarding_router(tenant_control))
+    from app.platform.tenant_routes import router_for
+    app.include_router(router_for(tenant_control))
 
 if settings.panel_enabled:
     # Statikler public: içinde veri yok, yalnızca kabuk (CSS/JS). Veri her zaman

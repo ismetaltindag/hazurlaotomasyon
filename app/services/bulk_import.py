@@ -39,6 +39,7 @@ from sqlalchemy import select
 from app.core.enums import PaymentMethod, ReceiptStatus
 from app.db.models import ExpenseRecord, Personnel, Receipt
 from app.db.session import SessionLocal
+from app.config import settings
 from app.services import duplicate
 from app.services import expense as expense_svc
 from app.services import quality
@@ -323,7 +324,8 @@ async def _one(
                 other = await session.scalar(
                     select(ExpenseRecord).where(ExpenseRecord.receipt_id == found.id)
                 )
-                detail = f"fiş #{found.id} ile aynı dosya"
+                match_label = "aynı dosya" if found.file_sha256 == duplicate.sha256(blob) else "görsel benzerlik"
+                detail = f"{settings.business_name} · fiş #{found.id}: {match_label}"
                 if other is not None:
                     when = rpt.as_local(other.document_date)
                     detail += (
@@ -337,6 +339,10 @@ async def _one(
                 )
             # Aynı fişi yeniden kullanıyoruz: ikinci bir kayıt açmak, aynı
             # belgeyi iki fiş numarasıyla göstermek olurdu.
+            found = await session.scalar(select(Receipt).where(Receipt.id == found.id)
+                .with_for_update().execution_options(populate_existing=True))
+            if found is None or found.status in {ReceiptStatus.cancelled, ReceiptStatus.rejected}:
+                return EntryResult(name=name, status="atlandi", detail="Belge yönetici tarafından iptal edilmiş.")
             found.status = ReceiptStatus.processing
             await session.commit()
             receipt_id = found.id
@@ -353,8 +359,8 @@ async def _one(
         result = await provider.extract(content=blob, mime_type=mime, note=None)
     except Exception as exc:
         async with SessionLocal() as session:
-            failed = await session.get(Receipt, receipt_id)
-            if failed is not None:
+            failed = await session.scalar(select(Receipt).where(Receipt.id == receipt_id).with_for_update())
+            if failed is not None and failed.status not in {ReceiptStatus.cancelled, ReceiptStatus.rejected}:
                 failed.status = ReceiptStatus.processing_failed
                 await session.commit()
         return EntryResult(
@@ -367,8 +373,8 @@ async def _one(
         if result.data.get("document_type") == "z_report":
             warns = "Gün sonu raporu: gider kaydedilmedi. Belge detayında gün sonu olarak okuyun."
         async with SessionLocal() as session:
-            bad = await session.get(Receipt, receipt_id)
-            if bad is not None:
+            bad = await session.scalar(select(Receipt).where(Receipt.id == receipt_id).with_for_update())
+            if bad is not None and bad.status not in {ReceiptStatus.cancelled, ReceiptStatus.rejected}:
                 bad.status = ReceiptStatus.needs_information if result.data.get("document_type") == "z_report" else ReceiptStatus.quality_check_failed
                 bad.raw_extraction = result.data
                 await session.commit()

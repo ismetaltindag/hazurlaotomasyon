@@ -24,6 +24,12 @@ class Settings(BaseSettings):
 
     # DB
     database_url: str = "postgresql+asyncpg://haz:haz@localhost:5432/haz_expense"
+    expected_database_name: str = ""
+
+    # Optional SaaS control plane. Empty values preserve standalone installations.
+    platform_control_url: str = ""
+    platform_tenant_slug: str = ""
+    platform_tenant_key: str = ""
 
     # Maliyet ve fiyat politikası — eşikler koda gömülmez, tek yerden yönetilir.
     # Bir ürünün dönem fiyatı önceki döneme göre bu yüzdeden fazla arttıysa

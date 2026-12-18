@@ -53,7 +53,23 @@ mkdir -p "${BACKUP_ROOT}"/{daily,weekly,monthly}
 chmod 700 "${BACKUP_ROOT}"
 
 log() { printf '%s  %s\n' "$(date '+%F %T')" "$*" | tee -a "${LOG}"; }
-die() { log "HATA: $*"; exit 1; }
+report_platform_backup() {
+  local status="$1" business db selected
+  local extra=()
+  [ "${PLATFORM_OFFSITE_OK:-false}" = "true" ] && extra=(--offsite)
+  for business in haz pietra; do
+    selected=false
+    for db in "${DATABASES[@]}"; do
+      [ "${db}" = "${business}_expense" ] && selected=true
+    done
+    if [ "${selected}" = "true" ]; then
+      docker compose -f "${ROOT}/docker-compose.yml" exec -T "app_${business}" \
+        python -m app.platform.backup_report --status "${status}" --label "${TODAY}" "${extra[@]}" \
+        >>"${LOG}" 2>&1 || log "Platform yedek bildirimi iletilemedi: ${business}"
+    fi
+  done
+}
+die() { log "HATA: $*"; report_platform_backup failed; exit 1; }
 
 cd "${ROOT}" || die "${ROOT} bulunamadı"
 
@@ -63,7 +79,8 @@ log "=== Yedek başlıyor: ${TODAY} ==="
 # ikisi de yarım kalabilir.
 exec 9>"${BACKUP_ROOT}/.kilit"
 if ! flock -n 9; then
-  die "Başka bir yedek işlemi sürüyor; bu çalıştırma atlandı."
+  log "Başka bir yedek işlemi sürüyor; bu çalıştırma atlandı."
+  exit 1
 fi
 
 # Yeni yedek geçici dizine yazılır, doğrulanınca yerine taşınır. Yarım kalmış
@@ -203,6 +220,7 @@ if [ -x "${ROOT}/deploy/offsite.sh" ]; then
   log "VPS dışı kopya başlıyor"
   if "${ROOT}/deploy/offsite.sh" "${DAILY_DIR}" >>"${LOG}" 2>&1; then
     log "VPS dışı kopya tamam"
+    PLATFORM_OFFSITE_OK=true
   else
     # Başarısızlık yedeği geçersiz kılmaz: yerel kopya duruyor. Ama görünür olmalı.
     log "UYARI: VPS dışı kopya BAŞARISIZ. Yerel yedek sağlam."
@@ -212,4 +230,5 @@ else
   log "        tek kopyası bu makinede; makine ölürse yedek de ölür."
 fi
 
+report_platform_backup success
 log "=== Yedek bitti: $(du -sh "${BACKUP_ROOT}" | cut -f1) toplam ==="

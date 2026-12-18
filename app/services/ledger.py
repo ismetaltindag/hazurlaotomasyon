@@ -562,6 +562,9 @@ async def add_payment(
         },
         source="panel",
     )
+    await expense_svc.audit(session, actor_id=actor.id, action="add_supplier_payment",
+        new={"payment_id": payment.id, "supplier_id": supplier_id, "amount": str(value),
+             "paid_on": _local_day(when), "method": method.value if method else None}, source="panel")
     await session.commit()
     logger.warning(
         "Ödeme girildi (%s): %s → %s TL", actor.name, supplier.name, value
@@ -897,6 +900,9 @@ async def add_debt(
              "incurred_on": _local_day(when), "note": debt.note},
         source="panel",
     )
+    await audit(session, actor_id=actor.id, action="manual_supplier_adjustment",
+        new={"debt_id": debt.id, "supplier_id": supplier_id, "amount": str(value),
+             "incurred_on": _local_day(when), "note": debt.note}, source="panel")
     await session.commit()
     return debt
 
@@ -917,3 +923,29 @@ async def delete_debt(session: AsyncSession, debt_id: int, *, actor: Personnel) 
     await session.delete(debt)
     await session.commit()
     return supplier_id
+
+
+def movement_rows(balance, purchases, payments, debts):
+    """Running balance is a presentation of the ledger's already-scoped facts."""
+    events = []
+    for p in purchases:
+        events.append(dict(date=p.doc_date, order=1, id=p.receipt_id, kind="Fatura / alış",
+            debit=p.total, credit=ZERO, receipt_id=p.receipt_id, note=p.document_number))
+    for p in payments:
+        events.append(dict(date=p.paid_on, order=2, id=p.id, kind="Ödeme",
+            debit=ZERO, credit=p.amount, receipt_id=None, note=p.note))
+    for d in debts:
+        events.append(dict(date=d["date"], order=3, id=d["id"], kind="Manuel borç / düzeltme",
+            debit=d["amount"], credit=ZERO, receipt_id=None, note=d["note"]))
+    events.sort(key=lambda row: (row["date"] or datetime.min.replace(tzinfo=rpt.TZ),
+                                  row["order"], row["id"]))
+    running = balance.opening or ZERO
+    rows = []
+    if balance.opening is not None:
+        rows.append(dict(date=balance.opening_date, kind="Açılış bakiyesi",
+            debit=max(running, ZERO), credit=max(-running, ZERO), balance=running,
+            receipt_id=None, note="Önceki dönemden devir"))
+    for row in events:
+        running += row["debit"] - row["credit"]
+        rows.append(dict(row, balance=running))
+    return rows

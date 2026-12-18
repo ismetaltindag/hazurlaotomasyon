@@ -51,6 +51,8 @@ services:
     # birkaç dakika demek. Ad sabitlenince ikinci servis hazır imajı kullanıyor.
     image: haz-expense-agent:latest
     env_file: deploy/haz.env
+    environment:
+      EXPECTED_DATABASE_NAME: haz_expense
     volumes:
       # Fiş görüntüleri işletme başına AYRI kök. `/panel/fis/{id}/gorsel`
       # storage kökünü doğruluyor, yani çapraz erişim yapı gereği imkânsız.
@@ -68,6 +70,8 @@ services:
     build: .
     image: haz-expense-agent:latest
     env_file: deploy/pietra.env
+    environment:
+      EXPECTED_DATABASE_NAME: pietra_expense
     volumes:
       - ./data/pietra/storage:/app/storage
     depends_on:

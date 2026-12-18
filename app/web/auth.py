@@ -191,6 +191,14 @@ async def resolve_personnel(session: AsyncSession, identity: PanelUser) -> Perso
 
 
 async def current_user(request: Request, session: AsyncSession) -> PanelUser | None:
+    support = getattr(request.state, "platform_support", None)
+    if support:
+        person = await session.scalar(select(Personnel).where(
+            Personnel.is_active.is_(True), Personnel.role == Role.admin
+        ).order_by(Personnel.id).limit(1))
+        if person is None:
+            return None
+        return PanelUser(person.id, person.telegram_user_id, "Destek: " + support["operator"], person.role)
     identity = read_session(request.cookies.get(COOKIE_NAME), identity_only=True)
     if identity is None:
         return None

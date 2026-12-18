@@ -11,6 +11,7 @@ venv/
 *.env
 !.env.example
 !deploy/*.env.example
+deploy/tenants/
 
 # İşletme başına veri kökleri (fiş görüntüleri — KVKK)
 data/

@@ -428,3 +428,41 @@ async def reject_merge(
         )
     )
     await session.commit()
+
+
+async def edit_supplier(session, *, supplier_id, actor, name, tax_number=None):
+    """Edit identity fields without moving any financial history."""
+    from sqlalchemy.exc import IntegrityError
+    from app.services.expense import audit
+    try:
+        async with session.begin_nested():
+            supplier = await session.scalar(select(Supplier).where(Supplier.id == supplier_id)
+                .with_for_update().execution_options(populate_existing=True))
+            if supplier is None or supplier.merged_into_id is not None:
+                raise ValueError("Etkin tedarikçi bulunamadı.")
+            normalized = norm.normalize_name(name)
+            tax = norm.normalize_tax_number(tax_number)
+            if not normalized:
+                raise ValueError("Tedarikçi adı zorunlu.")
+            clash = await session.scalar(select(Supplier.id).where(
+                Supplier.id != supplier_id, Supplier.merged_into_id.is_(None),
+                (Supplier.normalized_name == normalized) |
+                (Supplier.tax_number == tax if tax else False)))
+            alias = await session.scalar(select(SupplierAlias).where(SupplierAlias.normalized_name == normalized))
+            if clash or (alias and alias.supplier_id != supplier_id):
+                raise ValueError("Bu ad veya vergi numarası başka tedarikçiye ait; birleştirme akışını kullanın.")
+            old = {"supplier_id": supplier.id, "name": supplier.name, "tax_number": supplier.tax_number}
+            previous_name = supplier.name
+            supplier.name, supplier.normalized_name = name.strip(), normalized
+            supplier.sort_key, supplier.tax_number = norm.sort_key(normalized), tax
+            await _ensure_alias(session, supplier, previous_name)
+            await audit(session, actor_id=actor.id, action="edit_supplier", source="panel",
+                old=old, new={"supplier_id": supplier.id, "name": supplier.name, "tax_number": tax})
+        await session.commit()
+        return supplier
+    except IntegrityError:
+        await session.rollback()
+        raise ValueError("Tedarikçi bilgisi başka bir işlemde değişti; yenileyin.") from None
+    except Exception:
+        await session.rollback()
+        raise

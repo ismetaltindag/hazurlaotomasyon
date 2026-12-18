@@ -106,6 +106,18 @@ def problems(settings) -> list[Problem]:
         found.append(Problem(key=key, message=message, fatal=True))
 
     # --- Her ortamda gerekli ---
+    expected_db = getattr(settings, "expected_database_name", "").strip()
+    if expected_db:
+        from sqlalchemy.engine import make_url
+
+        try:
+            actual_db = make_url(settings.database_url).database
+        except Exception:
+            actual_db = None
+        if actual_db != expected_db:
+            always("EXPECTED_DATABASE_NAME",
+                   "Veritabanı bu işletmeye ayrılan veritabanıyla eşleşmiyor; açılış durduruldu.")
+
     if not settings.telegram_bot_token.strip():
         always(
             "TELEGRAM_BOT_TOKEN",

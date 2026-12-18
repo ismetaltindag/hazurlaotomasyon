@@ -319,6 +319,10 @@ async def link_ingredient(
     if not items:
         raise ValueError("Bu adla bağlanmamış malzeme kalmamış.")
 
+    normalized = normalize_product_name(raw_name)
+    existing_alias = await session.scalar(select(ProductAlias).where(ProductAlias.normalized_name == normalized))
+    if existing_alias is not None and existing_alias.product_id != product_id:
+        raise ValueError("Bu ad başka bir ürün kartına bağlı; kalıcı eşleştirme değiştirilemez.")
     for item in items:
         item.product_id = product_id
 

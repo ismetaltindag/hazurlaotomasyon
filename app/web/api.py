@@ -190,6 +190,7 @@ async def build_suppliers(session: AsyncSession, period_key: str) -> dict:
     return {
         "period": {"key": report.period_key, "label": report.label},
         "items": items,
+        "total": _money(report.total),
         "unlinked": sum(1 for item in items if not item["linked"]),
         "pending_merges": pending,
     }
@@ -363,14 +364,19 @@ async def build_recipes(session: AsyncSession, period_key: str) -> dict:
     }
 
 
-async def build_incomes(session: AsyncSession, period_key: str) -> dict:
+async def build_incomes(session: AsyncSession, period_key: str, *, month: str | None = None) -> dict:
     """Gelirler sekmesi — gün gün ciro, ödeme kırılımı ve eksik günler.
 
     Dönem seçicisine bağlı (Özet'in aksine): "geçen ay ne sattım" sorusu
     dönemsel. Eksik günler de aynı dönemden hesaplanıyor ki listedeki boşluk
     ile uyarıdaki sayı ayrışmasın.
     """
-    start, end, label = rpt.period_range(period_key)
+    if month:
+        from app.services.closing import month_bounds
+        first, _ = month_bounds(month)
+        start, end, label = rpt.month_range(first.year, first.month)
+    else:
+        start, end, label = rpt.period_range(period_key)
     summary = await income_service.build_summary(session, start=start, end=end)
 
     missing: list[str] = []
@@ -569,12 +575,21 @@ STATUS_TR: dict[ReceiptStatus, str] = {
 LOW_CONFIDENCE = 0.70
 
 AUDIT_TR: dict[str, str] = {
+    "assign_product_alias": "Fiş adı ürüne bağlandı",
+    "create_product_from_line_item": "Satırdan ürün kartı oluşturuldu",
+    "change_line_item_product": "Satırın ürün kartı değiştirildi",
+    "edit_expense": "Gider düzeltildi",
+    "edit_supplier": "Tedarikçi düzenlendi",
+    "add_supplier_payment": "Tedarikçi ödemesi eklendi",
+    "manual_supplier_adjustment": "Manuel tedarikçi borcu / düzeltmesi",
     "upload": "Yüklendi",
     "extract": "Okundu",
     "extract_income": "Gün sonu okundu",
     "reclassify_to_income": "Giderden gün sonuna çevrildi",
     "approve_income": "Gün sonu onaylandı",
     "edit_income_identity": "Gün sonu kimliği düzeltildi",
+    "edit_income": "Gün sonu bilgileri düzeltildi",
+    "cancel_receipt": "Belge iptal edildi",
     "supplier_merge": "Tedarikçi birleştirildi",
     "detect_z_report": "Gün sonu raporu algılandı",
     "edit_payment": "Ödeme şekli değişti",
@@ -624,37 +639,26 @@ def _missing_income_fields(record: DailyIncome | None) -> list[str]:
     return missing
 
 
-async def build_inbox(session: AsyncSession) -> dict:
+async def build_inbox(session: AsyncSession, *, include_processing: bool = False) -> dict:
     """Karar bekleyen fişler — dönemden bağımsız.
 
     Dönem filtresine bilerek bağlı değil: "bu ay" seçiliyken geçen ayın
     bekleyen fişi görünmezse sonsuza kadar kuyrukta kalır.
     """
-    receipts = (
-        await session.scalars(
-            select(Receipt)
-            .where(Receipt.status.in_(INBOX_STATUSES))
-            .order_by(Receipt.created_at.desc())
-        )
-    ).all()
-
+    statuses = list(INBOX_STATUSES)
+    if include_processing:
+        statuses.extend([ReceiptStatus.received, ReceiptStatus.processing])
+    rows = (await session.execute(
+        select(Receipt, ExpenseRecord, DailyIncome, Personnel)
+        .outerjoin(ExpenseRecord, ExpenseRecord.receipt_id == Receipt.id)
+        .outerjoin(DailyIncome, DailyIncome.receipt_id == Receipt.id)
+        .outerjoin(Personnel, Personnel.id == Receipt.uploader_id)
+        .where(Receipt.status.in_(statuses))
+        .order_by(Receipt.created_at.desc())
+    )).all()
     items = []
-    for receipt in receipts:
-        expense = await session.scalar(
-            select(ExpenseRecord).where(ExpenseRecord.receipt_id == receipt.id)
-        )
-        # Gün sonu raporunun gider kaydı YOK: sayıları kendi tablosundan
-        # okumazsak kuyrukta tedarikçisi ve tutarı boş bir "fiş" gibi görünür —
-        # yönetici neye karar verdiğini anlamaz.
-        record = (
-            await session.scalar(
-                select(DailyIncome).where(DailyIncome.receipt_id == receipt.id)
-            )
-            if receipt.kind is ReceiptKind.income
-            else None
-        )
+    for receipt, expense, record, uploader in rows:
         is_income = receipt.kind is ReceiptKind.income
-        uploader = await session.get(Personnel, receipt.uploader_id)
         confidence = receipt.field_confidence or {}
         items.append(
             {
@@ -678,6 +682,7 @@ async def build_inbox(session: AsyncSession) -> dict:
                 ),
                 "uploader": uploader.name if uploader else "—",
                 "uploaded_text": _date_text(receipt.created_at),
+                "required_fields": (income_service.missing_required_fields(receipt, record) if record else ["report_date", "register_id", "z_number", "gross_total"]) if is_income else [],
                 "low_confidence": sum(
                     1 for v in confidence.values() if isinstance(v, (int, float)) and v < LOW_CONFIDENCE
                 ),
@@ -686,7 +691,7 @@ async def build_inbox(session: AsyncSession) -> dict:
                 # ciro ve tarihin okunmuş olmasına bağlı (`income` tarafındaki
                 # aynı kural).
                 "ready": (
-                    bool(record and record.gross_total is not None and record.report_date)
+                    bool(record and not income_service.missing_required_fields(receipt, record))
                     if is_income
                     else bool(expense and expense.payment_method)
                 ),
@@ -740,6 +745,11 @@ async def build_detail(session: AsyncSession, receipt_id: int) -> dict | None:
         )
     ).all()
 
+    products = {p.id: p for p in await session.scalars(select(Product).where(
+        Product.id.in_({line.product_id for line in lines if line.product_id}))) }
+    from app.services.product import _unmapped_query
+    unmapped_ids = set(await session.scalars(_unmapped_query().where(LineItem.receipt_id == receipt.id).with_only_columns(LineItem.id)))
+
     history = (
         await session.scalars(
             select(AuditLog)
@@ -747,11 +757,8 @@ async def build_detail(session: AsyncSession, receipt_id: int) -> dict | None:
             .order_by(AuditLog.ts.desc())
         )
     ).all()
-    actors = {
-        entry.actor_id: await session.get(Personnel, entry.actor_id)
-        for entry in history
-        if entry.actor_id
-    }
+    actors = {person.id: person for person in await session.scalars(select(Personnel).where(
+        Personnel.id.in_({entry.actor_id for entry in history if entry.actor_id}))) }
 
     confidence = receipt.field_confidence or {}
     category_options = await _category_options(session)
@@ -795,6 +802,7 @@ async def build_detail(session: AsyncSession, receipt_id: int) -> dict | None:
         "kind": receipt.kind.value,
         "editable": receipt.status in {ReceiptStatus.approved, ReceiptStatus.pending_approval, ReceiptStatus.needs_information},
         "decidable": receipt.status == ReceiptStatus.pending_approval,
+        "cancellable": receipt.status != ReceiptStatus.cancelled,
         "uploader": uploader.name if uploader else "—",
         "uploaded_text": _date_text(receipt.created_at),
         "note": receipt.note,
@@ -823,9 +831,13 @@ async def build_detail(session: AsyncSession, receipt_id: int) -> dict | None:
                 expense.payment_method.value if expense and expense.payment_method else ""
             ),
             "category_id": expense.category_id if expense else None,
-            "subtotal": money_field(expense.subtotal if expense else None),
-            "vat_total": money_field(expense.vat_total if expense else None),
+            "subtotal": money_field(income_record.subtotal if income_record else expense.subtotal if expense else None),
+            "vat_total": money_field(income_record.vat_total if income_record else expense.vat_total if expense else None),
             "grand_total": money_field(expense.grand_total if expense else None),
+            "gross_total": money_field(income_record.gross_total if income_record else None),
+            "ticket_count": income_record.ticket_count if income_record and income_record.ticket_count is not None else "",
+            **{field: money_field(getattr(income_record, field) if income_record else None)
+               for field, _, _ in income_service.PAYMENT_FIELDS},
         },
         "labels": {
             "category": category.label_tr if category else "(atanmadı)",
@@ -855,7 +867,13 @@ async def build_detail(session: AsyncSession, receipt_id: int) -> dict | None:
         },
         "lines": [
             {
+                "line_item_id": line.id,
+                "product_id": line.product_id,
+                "product_name": products[line.product_id].name if line.product_id in products else None,
+                "unmapped": line.id in unmapped_ids,
                 "name": line.raw_name,
+                "quantity_raw": line.quantity_raw,
+                "unit": line.unit,
                 "quantity": units.format_quantity(line.quantity, line.unit)
                 if line.quantity is not None
                 else (line.quantity_raw or "—"),
@@ -893,12 +911,23 @@ FIELD_TR: dict[str, str] = {
     "subtotal": "Ara toplam",
     "vat_total": "KDV",
     "grand_total": "Genel toplam",
+    "gross_total": "Günlük ciro",
+    "cash_total": "Nakit",
+    "card_total": "Kredi/banka kartı",
+    "meal_card_total": "Yemek kartı",
+    "other_total": "Diğer ödeme",
+    "ticket_count": "Fiş sayısı",
 }
 
 
 def _history_detail(entry: AuditLog, categories: dict[int, str]) -> str:
     """Alan düzeltmesini 'eski → yeni' biçiminde tek satıra indirger."""
-    if entry.action not in {"edit_fields", "edit_income_identity"} or not entry.new_value:
+    if entry.action == "cancel_receipt":
+        return str((entry.new_value or {}).get("reason", ""))
+    if entry.action in {"assign_product_alias", "create_product_from_line_item", "change_line_item_product"} and entry.new_value:
+        values = entry.new_value
+        return f"{values.get('raw_name', '')} → Ürün #{values.get('product_id')} · {values.get('affected_line_item_count', 0)} satır"
+    if entry.action not in {"edit_fields", "edit_income_identity", "edit_income", "edit_expense"} or not entry.new_value:
         return ""
     old = entry.old_value or {}
 
@@ -1570,11 +1599,24 @@ async def build_ledger_detail(session: AsyncSession, supplier_id: int) -> dict:
     from app.services import ledger
 
     balance, purchases, payments = await ledger.detail(session, supplier_id)
+    debts = await ledger.manual_debt_rows(session, supplier_id)
+    statement = ledger.movement_rows(balance, purchases, payments, debts)
+    start, end, _ = rpt.period_range("this_month")
+    monthly = [row for row in await rpt.fetch_rows(session, start=start, end=end) if row.supplier_id == supplier_id]
+    currencies = list(await session.scalars(select(ExpenseRecord.currency).where(ExpenseRecord.receipt_id.in_([row.receipt_id for row in monthly]))))
+    monthly_payments = await ledger.period_payments(session, start=start, end=end)
+    supplier = await session.get(Supplier, supplier_id)
     return {
+        "supplier": {"name": supplier.name, "tax_number": supplier.tax_number},
+        "month": {"purchases": _money(sum((row.total for row in monthly), ZERO)) if all(currency == "TRY" for currency in currencies) else _money(None, dash=True),
+                  "payments": _money(monthly_payments.get(supplier_id, ZERO))},
+        "statement": [{**row, "date": _date_text(row["date"]),
+                       "debit": _money(row["debit"]), "credit": _money(row["credit"]),
+                       "balance": _money(row["balance"])} for row in statement],
         "balance": _ledger_row(balance),
         "debts": [
             {**d, "date": d["date"].strftime("%d.%m.%Y"), "amount": _money(d["amount"])}
-            for d in await ledger.manual_debt_rows(session, supplier_id)
+            for d in debts
         ],
         "purchases": [
             {
@@ -1596,4 +1638,66 @@ async def build_ledger_detail(session: AsyncSession, supplier_id: int) -> dict:
             }
             for p in payments
         ],
+    }
+
+
+async def build_control_dashboard(session: AsyncSession, *, now=None) -> dict:
+    """Actionable view composed from existing financial truth services."""
+    from app.services import management_report, product, normalize
+    now = now or datetime.now(timezone.utc)
+    summary = await management_report.build_summary(session, now=now)
+    inbox = await build_inbox(session, include_processing=True)
+    unmapped = await product.unmapped(session)
+    pending_records = list(await session.scalars(select(ExpenseRecord).join(Receipt)
+        .where(Receipt.status.notin_([ReceiptStatus.approved, ReceiptStatus.rejected, ReceiptStatus.cancelled]))))
+    pending_total = Decimal(0)
+    incomplete = False
+    for record in pending_records:
+        _, _, total = normalize.reconcile_totals(record.subtotal, record.vat_total, record.grand_total)
+        if record.currency != "TRY" or total is None:
+            incomplete = True
+        else:
+            pending_total += total
+    pending_expenses = [row for row in inbox["items"] if row["kind"] == "expense"]
+    pending_income = [row for row in inbox["items"] if row["kind"] == "income"]
+    missing_days = summary["data_quality"]["missing_income_days"]
+    z_alerts = [a for a in summary["alerts"] if a["type"] in
+                {"missing_z_identity", "income_data_quality", "duplicate_z_report"}]
+    supplier_alert_ids = {a["entity_id"] for a in summary["alerts"] if a["entity_type"] == "supplier"}
+    issues = [a for a in summary["alerts"] if a["type"] not in
+              {"pending_document", "missing_income_days"}]
+    return {
+        "generated_at": summary["generated_at"], "period": summary["period"],
+        "finance": {
+            "approved_expenses": summary["kpis"]["expenses"],
+            "revenue": summary["kpis"]["revenue"],
+            "supplier_balance": summary["kpis"]["supplier_debt"],
+            "pending_expenses": {"amount": None if incomplete else str(pending_total),
+                "currency": "TRY", "count": len(pending_records), "scope": "all_time_unapproved",
+                "quality_status": "unavailable" if incomplete else "complete"},
+            "pending_document_count": inbox["count"],
+        },
+        "today": [
+            {"section": "pending", "label": "Onay bekleyen belge",
+             "count": sum(r["status"] == "pending_approval" for r in inbox["items"])},
+            {"section": "unmapped", "label": "Tanıtılmamış ürün", "count": unmapped["count"]},
+            {"section": "prices", "label": "Kontrol gerektiren fiyat değişimi",
+             "count": summary["section_status"]["price_changes"]["total"]},
+            {"section": "income", "label": "Eksik / bekleyen gün sonu",
+             "count": len(missing_days) + len({r["receipt_id"] for r in pending_income}
+                                            | {a["entity_id"] for a in z_alerts})},
+            {"section": "suppliers", "label": "Kontrol gerektiren tedarikçi hesabı",
+             "count": len(supplier_alert_ids)},
+        ],
+        "pending": {"count": len(pending_expenses), "items": pending_expenses[:25]},
+        "unmapped": unmapped,
+        "prices": {"items": summary["price_changes"],
+                   "count": summary["section_status"]["price_changes"]["total"],
+                   "excluded_pairs": summary["section_status"]["price_changes"]["excluded_pairs"]},
+        "suppliers": {"items": summary["supplier_summary"], "alerts": [
+            a for a in summary["alerts"] if a["entity_type"] == "supplier"]},
+        "income": {"items": pending_income[:25], "count": len(pending_income),
+                   "missing_days": missing_days, "alerts": z_alerts,
+                   "quality": summary["data_quality"]["revenue_quality"]},
+        "issues": {"count": len(issues), "items": issues[:30]},
     }

@@ -80,7 +80,7 @@ def approved_receipt_filter():
     )
 
 
-def priced_filters() -> list:
+def priced_filters(*, compatible_units: bool = True) -> list:
     """**Geçerli fiyat satırının tek tanımı.**
 
     Dönem ortalaması, son alış, fiyat alarmı, reçete maliyeti ve menü
@@ -106,6 +106,9 @@ def priced_filters() -> list:
         LineItem.quantity.is_not(None),
         LineItem.quantity > 0,
         LineItem.amount.is_not(None),
+        # Mapping a package to a volume card is not a verified conversion.
+        LineItem.product_id.in_(select(Product.id).where(
+            (Product.base_unit.is_(None)) | (Product.base_unit == LineItem.unit)).correlate(LineItem)) if compatible_units else True,
     ]
 
 
@@ -160,9 +163,9 @@ async def comparable_changes(session: AsyncSession, *, start: datetime, end: dat
             partition_by=(LineItem.product_id, LineItem.supplier_id),
             order_by=(line_date_sql().desc(), LineItem.receipt_id.desc()),
         ).label('position'),
-    ).where(*priced_filters(), line_date_sql() < end).subquery()
+    ).where(*priced_filters(compatible_units=False), line_date_sql() < end).subquery()
     rows = (await session.execute(
-        select(LineItem, Product.name, Supplier.name, ExpenseRecord.currency, line_date_sql())
+        select(LineItem, Product.name, Supplier.name, ExpenseRecord.currency, line_date_sql(), Product.base_unit)
         .join(ranked, ranked.c.item_id == LineItem.id)
         .join(Product, Product.id == LineItem.product_id)
         .join(Supplier, Supplier.id == LineItem.supplier_id)
@@ -175,14 +178,15 @@ async def comparable_changes(session: AsyncSession, *, start: datetime, end: dat
         groups.setdefault((row[0].product_id, row[0].supplier_id), []).append(row)
     changes, excluded = [], 0
     for rows in groups.values():
-        current, product_name, supplier_name, currency, current_date = rows[0]
+        current, product_name, supplier_name, currency, current_date, base_unit = rows[0]
         if rpt.as_local(current_date) < rpt.as_local(start):
             continue
         if len(rows) != 2:
             excluded += 1
             continue
-        previous, _, _, previous_currency, previous_date = rows[1]
+        previous, _, _, previous_currency, previous_date, _ = rows[1]
         if (current.receipt_id == previous.receipt_id
+            or (base_unit is not None and current.unit != base_unit)
             or current.unit not in ('kg', 'lt') or current.unit != previous.unit
             or currency != 'TRY' or currency != previous_currency
             or current.vat_included is None or previous.vat_included is None

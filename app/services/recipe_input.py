@@ -182,21 +182,9 @@ def _parse_header(header: str, parsed: ParsedRecipe) -> None:
 # Kaydetme
 # --------------------------------------------------------------------------- #
 async def _find_product(session: AsyncSession, raw_name: str) -> Product | None:
-    """Yalnızca **mevcut** ürünle eşleştirir; yeni kart açmaz."""
-    normalized = normalize_product_name(raw_name)
-    if not normalized:
-        return None
-    found = await session.scalar(
-        select(Product).where(
-            Product.normalized_name == normalized, Product.merged_into_id.is_(None)
-        )
-    )
-    if found is not None:
-        return found
-    alias = await session.scalar(
-        select(ProductAlias).where(ProductAlias.normalized_name == normalized)
-    )
-    return await session.get(Product, alias.product_id) if alias else None
+    """Reuse the exact receipt-name/alias lookup without creating cards."""
+    from app.services.product import find_exact
+    return await find_exact(session, raw_name)
 
 
 async def save(

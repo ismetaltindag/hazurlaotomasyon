@@ -144,6 +144,10 @@ async def apply_extraction(
     session: AsyncSession, receipt: Receipt, result: ExtractionResult
 ) -> ExpenseRecord:
     """AI çıktısını + deterministik normalizasyonu gider taslağına yaz."""
+    receipt = await session.scalar(select(Receipt).where(Receipt.id == receipt.id)
+        .with_for_update().execution_options(populate_existing=True))
+    if receipt is None or receipt.status in {ReceiptStatus.cancelled, ReceiptStatus.rejected}:
+        raise EditError("İptal edilmiş veya reddedilmiş belge yeniden işlenemez.")
     d = result.data
     if d.get("document_type") == "z_report" or receipt.kind.value == "income":
         raise IncomeDocumentDetected("Gün sonu raporu gider olarak kaydedilemez.")
@@ -313,6 +317,8 @@ def parse_form_money(text: str | None) -> Decimal | None:
         amount = Decimal(raw)
     except (InvalidOperation, ValueError):
         raise EditError(f"“{text}” bir tutar olarak okunamadı.") from None
+    if not amount.is_finite():
+        raise EditError("Geçerli bir tutar girin.")
     if amount < 0:
         raise EditError("Tutar negatif olamaz.")
     if amount > _MAX_AMOUNT:
@@ -476,6 +482,9 @@ async def correct_receipt(
         new=new,
         source=source,
     )
+    if source == "panel":
+        await audit(session, actor_id=actor.id, action="edit_expense", receipt_id=receipt.id,
+                    old=old, new=new, source=source)
     return new, warnings
 
 
@@ -499,6 +508,8 @@ async def approve(
 ) -> None:
     receipt = await session.scalar(select(Receipt).where(Receipt.id == receipt.id)
         .with_for_update().execution_options(populate_existing=True))
+    if receipt is None or receipt.status != ReceiptStatus.pending_approval:
+        raise EditError("Belge artık onay beklemiyor; güncel durumu kontrol edin.")
     expense = await session.scalar(
         select(ExpenseRecord).where(ExpenseRecord.receipt_id == receipt.id)
         .with_for_update().execution_options(populate_existing=True)

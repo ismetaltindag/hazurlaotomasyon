@@ -343,6 +343,10 @@ class Product(Base, TimestampMixin):
         ForeignKey("products.id"), index=True
     )
 
+    # Legacy and automatically extracted cards remain unreviewed until a manager acts.
+    reviewed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    note: Mapped[str | None] = mapped_column(String(255))
+
     # Elle girilen referans fiyat. Belgeden gelen fiyatın **yerine geçmez**,
     # yalnızca hiç belge fiyatı yokken kullanılır ve her ekranda "elle
     # girildi" diye etiketlenir (`ProductPrice.source == "elle"`).

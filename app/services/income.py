@@ -184,6 +184,10 @@ async def apply_extraction(
     session: AsyncSession, receipt: Receipt, result: ExtractionResult, *, commit: bool = True
 ) -> IncomeDraft:
     """Z raporu çıktısını + deterministik normalizasyonu gelir taslağına yazar."""
+    receipt = await session.scalar(select(Receipt).where(Receipt.id == receipt.id)
+        .with_for_update().execution_options(populate_existing=True))
+    if receipt is None or receipt.status in {ReceiptStatus.cancelled, ReceiptStatus.rejected}:
+        raise ReclassifyError("İptal edilmiş veya reddedilmiş rapor yeniden işlenemez.")
     d = result.data
     receipt.raw_extraction = d
     receipt.field_confidence = result.confidence
@@ -520,10 +524,13 @@ async def validate_identity(session, record):
 
 
 async def apply_identity_edits(session, receipt, actor, changes):
-    """Correct report identity without inventing sales or silently removing approval."""
-    allowed = {"register_id", "z_number", "report_date"}
+    """Manager corrections; financial changes explicitly require reapproval."""
+    if not actor.is_active or actor.role not in {Role.admin, Role.manager}:
+        raise ReclassifyError("Gün sonu düzenlemek için yönetici yetkisi gerekiyor.")
+    money_fields = {"gross_total", "vat_total", "subtotal", *(field for field, _, _ in PAYMENT_FIELDS)}
+    allowed = {"register_id", "z_number", "report_date", "ticket_count"} | money_fields
     if set(changes) - allowed:
-        raise ReclassifyError("Yalnızca rapor tarihi, kasa kimliği ve Z numarası düzenlenebilir.")
+        raise ReclassifyError("Desteklenmeyen gün sonu alanı.")
     try:
         async with session.begin_nested():
             receipt = await session.scalar(select(Receipt).where(Receipt.id == receipt.id)
@@ -539,6 +546,13 @@ async def apply_identity_edits(session, receipt, actor, changes):
             for field, value in changes.items():
                 if field == "report_date":
                     value = expense_svc._parse_form_date(value)
+                elif field in money_fields:
+                    value = expense_svc.parse_form_money(value)
+                elif field == "ticket_count":
+                    raw = str(value).strip() if value is not None else ""
+                    if raw and (not raw.isascii() or not raw.isdigit() or len(raw) > 9):
+                        raise ReclassifyError("Fiş sayısı negatif olmayan bir tam sayı olmalı.")
+                    value = int(raw) if raw else None
                 else:
                     value = identity_text(value, 64 if field == "register_id" else 32)
                 current = getattr(record, field)
@@ -546,6 +560,15 @@ async def apply_identity_edits(session, receipt, actor, changes):
                     old[field] = str(current) if current is not None else None
                     new[field] = str(value) if value is not None else None
                     setattr(record, field, value)
+            warnings = []
+            financial_change = bool(set(new) & (money_fields | {"ticket_count"}))
+            if financial_change and receipt.status == ReceiptStatus.approved:
+                old["status"] = receipt.status.value
+                receipt.status = ReceiptStatus.pending_approval
+                record.approved_identity = None
+                record.approved_by_id = None
+                record.approved_at = None
+                warnings.append("Finansal bilgiler değişti; rapor yeniden onaylanana kadar kesinleşmiş ciroya dahil değildir.")
             if receipt.status == ReceiptStatus.approved:
                 await validate_identity(session, record)
                 record.approved_identity = identity_key(record)
@@ -554,11 +577,14 @@ async def apply_identity_edits(session, receipt, actor, changes):
                     if identity_key(record) and record.gross_total is not None
                     and is_daily_report(receipt.raw_extraction or {})
                     else ReceiptStatus.needs_information)
+            if "status" in old:
+                new["status"] = receipt.status.value
             if new:
-                await expense_svc.audit(session, actor_id=actor.id, action="edit_income_identity",
+                await expense_svc.audit(session, actor_id=actor.id,
+                    action="edit_income" if financial_change else "edit_income_identity",
                     receipt_id=receipt.id, old=old, new=new, source="panel")
         await session.commit()
-        return new, []
+        return new, warnings + check_consistency(record)
     except IntegrityError:
         await session.rollback()
         raise ReclassifyError("Aynı tarih, kasa ve Z numarası zaten onaylı.") from None
@@ -568,7 +594,7 @@ async def apply_identity_edits(session, receipt, actor, changes):
 
 
 async def approve(
-    session: AsyncSession, receipt: Receipt, manager: Personnel
+    session: AsyncSession, receipt: Receipt, manager: Personnel, *, commit: bool = True
 ) -> DailyIncome | None:
     receipt = await session.scalar(select(Receipt).where(Receipt.id == receipt.id)
         .with_for_update().execution_options(populate_existing=True))
@@ -592,7 +618,10 @@ async def approve(
         session, actor_id=manager.id, action="approve_income", receipt_id=receipt.id
     )
     try:
-        await session.commit()
+        if commit:
+            await session.commit()
+        else:
+            await session.flush()
     except IntegrityError:
         await session.rollback()
         raise ReclassifyError("Aynı tarih, kasa ve Z numarası zaten onaylı.") from None

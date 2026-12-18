@@ -153,6 +153,8 @@ async def add(
     if len(display) > 128:
         display = display[:128]
 
+    from app.platform.runtime import lock_staff, ensure_seat
+    await lock_staff(session)
     existing = await session.scalar(
         select(Personnel).where(Personnel.telegram_user_id == telegram_user_id)
     )
@@ -162,6 +164,7 @@ async def add(
                 f"Bu numara zaten kayıtlı: {existing.name} "
                 f"({ROLE_TR.get(existing.role, existing.role.value)})."
             )
+        await ensure_seat(session)
         # Pasif kayıt yeniden açılıyor: yeni satır yaratmak, kişinin geçmişini
         # (yüklediği fişler, denetim kaydı) ikinci bir kimliğe bölerdi.
         existing.is_active = True
@@ -178,6 +181,7 @@ async def add(
             reactivated=True,
         )
 
+    await ensure_seat(session)
     person = Personnel(
         telegram_user_id=telegram_user_id,
         name=display,
@@ -210,6 +214,8 @@ async def update(
     name: str | None = None,
 ) -> StaffResult:
     """Rol / etkinlik / isim güncellemesi — son admini kilitlemeye izin vermez."""
+    from app.platform.runtime import lock_staff, ensure_seat
+    await lock_staff(session)
     person = await session.get(Personnel, personnel_id)
     if person is None:
         raise ValueError("Kişi bulunamadı.")
@@ -219,6 +225,8 @@ async def update(
 
     new_role = parse_role(role) if role is not None else person.role
     new_active = person.is_active if is_active is None else bool(is_active)
+    if new_active and not person.is_active:
+        await ensure_seat(session)
 
     # Son admin koruması: bu değişiklik sonrası aktif admin kalmıyorsa reddet.
     losing_admin = person.role is Role.admin and person.is_active and (
