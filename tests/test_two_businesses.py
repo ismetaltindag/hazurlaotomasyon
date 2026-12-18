@@ -22,6 +22,8 @@ from app.services import bookkeeping
 from app.services import report as rpt
 
 APP = Path(__file__).resolve().parent.parent / "app"
+# "HAZ" tek başına bir kelime olarak geçerse işletme adıdır; "HAZIR" değildir.
+_BUSINESS_NAME = re.compile(r"(?<![A-Za-zÇĞİÖŞÜçğıöşü])HAZ(?![A-Za-zÇĞİÖŞÜçğıöşü])")
 
 
 @pytest.fixture
@@ -104,7 +106,8 @@ def test_no_hardcoded_business_name_in_user_facing_code():
                 isinstance(node, ast.Constant)
                 and isinstance(node.value, str)
                 and id(node) not in docstrings
-                and "HAZ" in node.value
+                # Kelime sınırı: "HAZIR PAKET" gibi Türkçe kelimeler ad değil.
+                and _BUSINESS_NAME.search(node.value)
                 and "haz_expense" not in node.value
                 and "haz-expense" not in node.value
             ):
@@ -115,7 +118,7 @@ def test_no_hardcoded_business_name_in_user_facing_code():
     # Şablonlarda da: HTML yorumları hariç.
     for path in (APP / "web" / "templates").rglob("*.html"):
         body = re.sub(r"<!--.*?-->", "", path.read_text(encoding="utf-8"), flags=re.S)
-        if "HAZ" in body:
+        if _BUSINESS_NAME.search(body):
             offenders.append(f"{path.relative_to(APP)}: şablonda gömülü ad")
 
     assert not offenders, "Gömülü işletme adı: " + " | ".join(offenders)
